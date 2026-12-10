@@ -1008,12 +1008,11 @@ CREATE INDEX IF NOT EXISTS idx_disposals_date ON disposals(disposed_date);
 --     item. litres_each is set only for containers used in Packaging's
 --     FG-output math; left null for containers that are never an FG
 --     package (Used 1,000 L IBC Tote) or that are only a Sample Point
---     vessel (is_sample_container=1) -- a container can be neither,
---     either, or both.
---   * Finished-good labels: label_sku_code + label_package both set -- one
---     item per (SKU, package type), deducted 1 per container consumed by the
---     Packaging table's commit (Save / finalize). Unrelated to the internal barcode labels printed from a row's Label button.
+--     vessel.
 --   * Reagents: everything else.
+-- KW-107: finished-good labels and Sample Point vessels are no longer inventory items. The columns is_sample_container,
+-- label_sku_code and label_package stay (additive schema) but are empty and unused; Sample Point vessels are the
+-- admin-edited sample_containers list below.
 -- item_number is an optional, admin-assigned stock/part number on any item.
 CREATE TABLE IF NOT EXISTS consumables (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1030,6 +1029,21 @@ CREATE TABLE IF NOT EXISTS consumables (
     label_sku_code      TEXT,
     label_package       TEXT,
     is_cip_agent        INTEGER NOT NULL DEFAULT 0
+);
+
+-- KW-107: the vessels a Sample Point is collected in (50 mL falcon tube, 100 g sample bag ...). CONFIGURATION, not stock: nothing is
+-- deducted. An administrator maintains the list (Admin > Sample containers; every change is a config_log line, area 'sample-container').
+-- `key` is a stable key for the containers the code needs (the Sample Point defaults), so a renamed one is still found. amount + unit is
+-- what one container holds (the requisition sample sheet's Total sample volume). A Sample Point row stores the container NAME as text.
+CREATE TABLE IF NOT EXISTS sample_containers (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    key         TEXT UNIQUE,
+    name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    amount      REAL,
+    amount_unit TEXT,                       -- 'mL' | 'g'
+    active      INTEGER NOT NULL DEFAULT 1,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS consumable_txns (
@@ -1318,10 +1332,8 @@ CREATE TABLE IF NOT EXISTS run_packaging_commits (
     PRIMARY KEY (run_id, container_unit)
 );
 
--- FG labels follow the container: whenever the Packaging commit consumes N of
--- a container, the label item mapped to (run SKU, that container) is consumed
--- N too. Tracked per label item (not per container) so changing the run's SKU
--- before finalize refunds the old SKU's labels and deducts the new one's.
+-- RETIRED (KW-107): finished-good label stock is no longer tracked. The table stays (additive schema; an older release can
+-- still start on the database) but nothing writes or reads it, and the KW-107 clean exit emptied it.
 CREATE TABLE IF NOT EXISTS run_label_commits (
     run_id         INTEGER NOT NULL REFERENCES production_runs(id) ON DELETE CASCADE,
     consumable_id  INTEGER NOT NULL REFERENCES consumables(id),
@@ -2398,8 +2410,11 @@ def submitted_detail(conn, run_id, fg_created):
 # still found and is never created a second time at start-up. `ibc_used` (the pool emptied totes return to) is LOCKED: it cannot be renamed or changed, by anyone.
 STANDARD_ITEMS = (("citric_acid", "Citric Acid"), ("potassium_sorbate", "Potassium Sorbate"), ("sodium_benzoate", "Sodium Benzoate"),
                   ("cip_acid", "CIP Acid"), ("cip_caustic", "CIP Caustic"), ("cip_sanitizer", "CIP Sanitizer"),
-                  ("ibc_new", "New 1,000 L IBC Tote"), ("ibc_used", "Used 1,000 L IBC Tote"), ("drum_55", "55 gallon drum"),
-                  ("sample_falcon_50ml", "50 mL falcon tube"), ("sample_bag_100g", "100 g sample bag"), ("sample_bottle_1l", "1 L bottle"), ("sample_bottle_2l", "2 L bottle"))
+                  ("ibc_new", "New 1,000 L IBC Tote"), ("ibc_used", "Used 1,000 L IBC Tote"), ("drum_55", "55 gallon drum"))
+# KW-107: the Sample Point vessels left Inventory Items; they are the admin-edited sample_containers list. (key, name, amount, unit) of the
+# standard ones; `key` keeps the key the inventory item carried (KW-89), so the Sample Point defaults find the container after a rename.
+STANDARD_SAMPLE_CONTAINERS = (("sample_falcon_50ml", "50 mL falcon tube", 50.0, "mL"), ("sample_bag_100g", "100 g sample bag", 100.0, "g"),
+                              ("sample_bottle_1l", "1 L bottle", 1000.0, "mL"), ("sample_bottle_2l", "2 L bottle", 2000.0, "mL"))
 LOCKED_SYSTEM_KEYS = ("ibc_used",)
 REAGENT_TYPE_KEYS = {"Citric Acid": "citric_acid", "Potassium Sorbate": "potassium_sorbate", "Sodium Benzoate": "sodium_benzoate"}
 
@@ -2411,6 +2426,100 @@ def assign_system_keys(conn):
             conn.execute("UPDATE consumables SET system_key=? WHERE name=? AND system_key IS NULL", (key, name))
             if key == "ibc_new":                                                                   # KW-90: the standard IBC package counts as an IBC (only when the key is first given)
                 conn.execute("UPDATE consumables SET is_ibc=1 WHERE system_key='ibc_new' AND litres_each IS NOT NULL")
+
+
+def _rows_pointing_at(conn, parent, ids):
+    """[(table, column)] of every table holding a reference to `parent` (a foreign key, or for consumables any column named consumable_id)."""
+    out = []
+    for (t,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall():
+        cols = set()
+        for fk in conn.execute('PRAGMA foreign_key_list("%s")' % t).fetchall():
+            if fk[2] == parent:
+                cols.add(fk[3])
+        if parent == "consumables" and "consumable_id" in {c[1] for c in conn.execute('PRAGMA table_info("%s")' % t).fetchall()}:
+            cols.add("consumable_id")
+        out += [(t, c) for c in sorted(cols) if t != parent]
+    return out
+
+
+def labels_samples_exit(conn):
+    """KW-107 (once). Finished-good labels and Sample Point vessels are no longer inventory items.
+    1. The Sample Point vessels (items flagged is_sample_container) become the sample_containers list: name, what one holds (container_volume) and the
+       stable key the item carried; the standard containers are added when missing, so a new database starts with them.
+    2. Every label item and every sample-container item is DELETED with everything that hangs on it (ledger lines, received lots and their uses and log,
+       run label commits, packs, approved suppliers, SDS links, name history ...), as decided by N. Wrana 2026-12-10. Each deleted item leaves one
+       append-only deleted_records row (what it was and how many rows went with it) and the whole step one config_log line.
+    3. A vessel that a run's Packaging rows, a pre-processing pack-out or a finished-goods lot names is NOT deleted: it stays as an ordinary packaging
+       container (no longer a sample container), so no run or lot loses its container."""
+    ts = now_iso()
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(consumables)")}
+    smp = conn.execute("SELECT * FROM consumables WHERE COALESCE(is_sample_container,0)=1 ORDER BY id").fetchall() if "is_sample_container" in cols else []
+    order = 0
+    for r in smp:
+        vol = container_volume(r["litres_each"], r["name"])
+        key = r["system_key"] if "system_key" in cols and r["system_key"] and not conn.execute(
+            "SELECT 1 FROM sample_containers WHERE key=?", (r["system_key"],)).fetchone() else None
+        if not conn.execute("SELECT 1 FROM sample_containers WHERE name=? COLLATE NOCASE", (r["name"],)).fetchone():
+            order += 10
+            conn.execute("INSERT INTO sample_containers (key, name, amount, amount_unit, active, sort_order, created_at) VALUES (?,?,?,?,1,?,?)",
+                         (key, r["name"], vol[0] if vol else None, vol[1] if vol else None, order, ts))
+    for key, name, amount, unit in STANDARD_SAMPLE_CONTAINERS:
+        if not conn.execute("SELECT 1 FROM sample_containers WHERE key=? OR name=? COLLATE NOCASE", (key, name)).fetchone():
+            order += 10
+            conn.execute("INSERT INTO sample_containers (key, name, amount, amount_unit, active, sort_order, created_at) VALUES (?,?,?,?,1,?,?)",
+                         (key, name, amount, unit, order, ts))
+    # what a record names a container by (text): such a vessel must keep existing as a packaging container
+    used = set()
+    for sql in ("SELECT DISTINCT container_unit FROM run_packaging_entries", "SELECT DISTINCT container FROM preproc_packaging", "SELECT DISTINCT package_size FROM fg_lots"):
+        try:
+            used |= {x[0] for x in conn.execute(sql) if x[0]}
+        except sqlite3.OperationalError:                 # an older database without that table / column
+            pass
+    aliases = container_name_aliases(conn) if conn.execute("SELECT 1 FROM sqlite_master WHERE name='consumable_name_history'").fetchone() else {}
+    used |= {aliases.get(u, u) for u in used}
+    doomed, kept = [], []
+    for r in smp:
+        if r["name"] in used:
+            conn.execute("UPDATE consumables SET is_sample_container=0 WHERE id=?", (r["id"],))
+            kept.append(r["name"])
+        else:
+            doomed.append(r)
+    if "label_sku_code" in cols:
+        doomed += conn.execute("SELECT * FROM consumables WHERE label_sku_code IS NOT NULL OR label_package IS NOT NULL ORDER BY id").fetchall()
+    if not doomed and not kept:
+        return
+    ids = [r["id"] for r in doomed]
+    ph = ",".join("?" * len(ids))
+    removed = {}
+    if ids:
+        lot_ids = [x[0] for x in conn.execute("SELECT id FROM consumable_lots WHERE consumable_id IN (%s)" % ph, ids)] \
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='consumable_lots'").fetchone() else []
+        per_item = {i: {} for i in ids}
+        for t, c in _rows_pointing_at(conn, "consumables", ids):
+            for x in conn.execute('SELECT "%s", COUNT(*) FROM "%s" WHERE "%s" IN (%s) GROUP BY 1' % (c, t, c, ph), ids):
+                per_item[x[0]][t] = x[1]
+        if lot_ids:
+            lph = ",".join("?" * len(lot_ids))
+            for t, c in _rows_pointing_at(conn, "consumable_lots", lot_ids):
+                removed[t] = removed.get(t, 0) + conn.execute('DELETE FROM "%s" WHERE "%s" IN (%s)' % (t, c, lph), lot_ids).rowcount
+        for r in doomed:
+            snap = {k: r[k] for k in r.keys()}
+            snap["rowsRemovedWithIt"] = per_item.get(r["id"], {})
+            snap["reason"] = "KW-107: finished-good labels and sample containers are no longer tracked as inventory (decision N. Wrana 2026-12-10)"
+            conn.execute("INSERT INTO deleted_records (entity_type, ref, snapshot, deleted_by, deleted_at) VALUES ('inventory_item', ?, ?, 'System (KW-107)', ?)",
+                         (r["item_number"] if "item_number" in cols and r["item_number"] else r["name"], json.dumps(snap, default=str), ts))
+        pending = _rows_pointing_at(conn, "consumables", ids)
+        for t, c in [p for p in pending if p[0] != "consumable_lots"] + [p for p in pending if p[0] == "consumable_lots"]:
+            removed[t] = removed.get(t, 0) + conn.execute('DELETE FROM "%s" WHERE "%s" IN (%s)' % (t, c, ph), ids).rowcount
+        conn.execute("DELETE FROM consumables WHERE id IN (%s)" % ph, ids)
+    summary = "%d item(s) deleted (%s)" % (len(doomed), ", ".join(sorted(r["name"] for r in doomed))) if doomed else "no item deleted"
+    if any(removed.values()):
+        summary += "; rows removed with them: " + ", ".join("%s %d" % (t, n) for t, n in sorted(removed.items()) if n)
+    if kept:
+        summary += "; kept as packaging containers because a run or lot uses them: " + ", ".join(sorted(kept))
+    conn.execute("INSERT INTO config_log (area,key,field,old_value,new_value,changed_by,changed_at) VALUES ('inventory_item','kw107_exit',?,?,?,?,?)",
+                 ("Finished-good labels and sample containers removed from inventory", None, summary[:4000], "System (KW-107)", ts))
+    logger.info("KW-107: %s", summary)
 
 
 def ensure_reagent_defaults(conn):
@@ -2429,7 +2538,7 @@ def ensure_reagent_types(conn):
     the reagents exist (seed() inserts them afterwards), so this runs again after seeding. Only fills a blank type."""
     for t in ("Citric Acid", "Potassium Sorbate", "Sodium Benzoate"):
         conn.execute("UPDATE consumables SET reagent_type=? WHERE name=? AND reagent_type IS NULL AND COALESCE(is_container,0)=0 "
-                     "AND label_sku_code IS NULL AND COALESCE(is_cip_agent,0)=0", (t, t))
+                     "AND COALESCE(is_cip_agent,0)=0", (t, t))
 
 
 def init_db():
@@ -4409,6 +4518,30 @@ def container_volume(litres_each, name):
     return {"ml": (amt, "mL"), "l": (amt * 1000.0, "mL"), "g": (amt, "g"), "kg": (amt * 1000.0, "g")}[unit.lower()]
 
 
+SAMPLE_CONTAINER_UNITS = ("mL", "g")
+
+
+def sample_containers_list(conn, active_only=False):
+    """KW-107: the Sample Point vessels (admin-edited list; not inventory, nothing is deducted)."""
+    return [{"id": r["id"], "key": r["key"], "name": r["name"], "amount": r["amount"], "unit": r["amount_unit"],
+             "active": bool(r["active"]), "sortOrder": r["sort_order"]}
+            for r in conn.execute("SELECT * FROM sample_containers %s ORDER BY sort_order, id" % ("WHERE active=1" if active_only else ""))]
+
+
+def sample_container_by_key(conn, key):
+    """The CURRENT name of a standard sample container (found by its stable key, so a rename is followed), or None when it is gone or switched off."""
+    r = conn.execute("SELECT name FROM sample_containers WHERE key=? AND active=1", (key,)).fetchone()
+    return r["name"] if r else None
+
+
+def sample_container_volume(conn, name):
+    """(amount, unit) one sample container of this name holds, from the list; else the amount written in its name ('100 g sample bag'); None when unknown."""
+    r = conn.execute("SELECT amount, amount_unit FROM sample_containers WHERE name=? COLLATE NOCASE", (name or "",)).fetchone()
+    if r and r["amount"] and r["amount_unit"] in SAMPLE_CONTAINER_UNITS:
+        return float(r["amount"]), r["amount_unit"]
+    return container_volume(None, name)
+
+
 def volume_text(parts):
     """[(amount, unit)] -> '200 mL' / '1.5 L' / '300 g' (summed per unit; mixed units are joined with ' + '); '' when unknown."""
     tot = {}
@@ -5086,15 +5219,14 @@ def rebaseline_release_hashes(conn):
 # Item # nomenclature: <CATEGORY>-<3-digit sequence>, e.g. RGT-001. The category prefix tells people what kind of item it is at a
 # glance; the number is a plain sequence that is assigned once, never reused and never describes the item (names, sizes and
 # suppliers change -- the number doesn't). Everything an item IS lives in its name / type / unit fields instead.
-#   RGT reagent / chemical   CIP cleaning agent   PKG packaging container   SMP sample container   LBL finished-good label
-ITEM_PREFIX_ORDER = ("RGT", "CIP", "PKG", "SMP", "LBL")
+#   RGT reagent / chemical   CIP cleaning agent   PKG packaging container
+# (KW-107: SMP sample containers and LBL finished-good labels are no longer inventory items; a number once given is never reused.)
+ITEM_PREFIX_ORDER = ("RGT", "CIP", "PKG")
 
 
 def item_category(row):
-    if row["label_sku_code"]:
-        return "LBL"
     if row["is_container"]:
-        return "SMP" if row["is_sample_container"] else "PKG"
+        return "PKG"
     return "CIP" if row["is_cip_agent"] else "RGT"
 
 
@@ -5109,15 +5241,12 @@ def next_item_number(conn, prefix):
 
 def assign_item_numbers(conn):
     """Give every inventory item that has no Item # the next number in its category (idempotent; runs at boot and when an
-    item is created). Existing items are numbered in a tidy order: reagents by type then name, labels by SKU then package."""
-    sku_names = {r["code"]: r["name"] for r in conn.execute("SELECT code, name FROM fg_skus")}
+    item is created). Existing items are numbered in a tidy order: reagents by type then name, the rest by name."""
     rows = conn.execute("SELECT * FROM consumables WHERE item_number IS NULL OR TRIM(item_number)=''").fetchall()
 
     def key(r):
         cat = item_category(r)
-        if cat == "LBL":
-            sub = (sku_names.get(r["label_sku_code"], r["label_sku_code"] or "").lower(), (r["label_package"] or "").lower())
-        elif cat == "RGT":
+        if cat == "RGT":
             sub = ((r["reagent_type"] or r["name"] or "").lower(), (r["name"] or "").lower())
         else:
             sub = ((r["name"] or "").lower(), "")
@@ -5508,7 +5637,7 @@ def migrate(conn):
     for col, decl in [
         ("tds_target", "REAL"), ("ph_target", "REAL"), ("ksorbate_target", "REAL"),
         ("nabenzoate_target", "REAL"), ("active", "INTEGER NOT NULL DEFAULT 1"),
-        ("uses_labels", "INTEGER NOT NULL DEFAULT 1"),          # 0 = no finished-good label items / label stock is tracked for this product
+        ("uses_labels", "INTEGER NOT NULL DEFAULT 1"),          # 0 = a product whose finished goods have no SKU yet (KW-32); since KW-107 no label stock exists at all
     ]:
         if col not in skucols:
             conn.execute("ALTER TABLE fg_skus ADD COLUMN %s %s" % (col, decl))
@@ -5680,15 +5809,7 @@ def migrate(conn):
                     "INSERT INTO consumables (name,unit,on_hand,reorder_level,is_container,litres_each)"
                     " VALUES (?,'unit',0,0,1,?)", (r["code"], r["litres_each"]))
     run_once(conn, "container_units_carry_over", carry_over_container_units)    # once: re-running it re-created the retired rows at every start
-    # Seed the Sample Point boxes' container options -- INSERT OR IGNORE so an
-    # admin's already-edited counts are never overwritten. On-hand starts at 0
-    # since these are being tracked for the first time; the plant enters its
-    # real starting counts via Inventory Items -> Packaging.
-    for key, name in (("sample_falcon_50ml", "50 mL falcon tube"), ("sample_bag_100g", "100 g sample bag"), ("sample_bottle_1l", "1 L bottle"), ("sample_bottle_2l", "2 L bottle")):
-        if not conn.execute("SELECT 1 FROM consumables WHERE name=? OR system_key=?", (name, key)).fetchone():            # KW-90: a renamed vessel is not created again
-            conn.execute(
-                "INSERT INTO consumables (name,unit,on_hand,reorder_level,is_container,is_sample_container)"
-                " VALUES (?,'ea',0,0,1,1)", (name,))
+    # (KW-107: the Sample Point vessels are no longer created as inventory items; they are the sample_containers list.)
     # "1 L Bottle"/"2 L Bottle" (Packaging output units, carried over above
     # from the old Container Units table) turned out to be the exact same
     # physical item as "1 L bottle"/"2 L bottle" (Sample Point vessels) --
@@ -5712,36 +5833,10 @@ def migrate(conn):
         conn.execute("INSERT INTO consumables (name,unit,on_hand,reorder_level,is_container,litres_each)"
                      " VALUES ('55 gallon drum','drum',0,0,1,208.2)")
     assign_system_keys(conn)                                                                                          # KW-89: every standard item now carries its key (once)
-    # A finished-good label item for every product SKU in each of the two bulk
-    # package types (1,000 L IBC and 55 gal drum); on-hand starts at 0 to be
-    # counted in. Insert-only, so an existing label (and its stock) is never
-    # touched and a SKU added later gets its labels on the next boot.
-    for pkg_key, pkg_std in (("ibc_new", "New 1,000 L IBC Tote"), ("drum_55", "55 gallon drum")):
-        pkg_row = conn.execute("SELECT name FROM consumables WHERE is_container=1 AND (system_key=? OR name=?) ORDER BY system_key IS NULL LIMIT 1", (pkg_key, pkg_std)).fetchone()
-        if not pkg_row:
-            continue
-        pkg = pkg_row["name"]                                                                  # KW-90: the package's CURRENT name (it may have been renamed)
-        for sku in conn.execute("SELECT code, name FROM fg_skus WHERE COALESCE(uses_labels,1)=1 ORDER BY code").fetchall():
-            if conn.execute("SELECT 1 FROM consumables WHERE label_sku_code=? AND label_package=?",
-                            (sku["code"], pkg)).fetchone():
-                continue
-            name = "FG Label - %s - %s" % (sku["name"], pkg)
-            if conn.execute("SELECT 1 FROM consumables WHERE name=?", (name,)).fetchone():
-                continue
-            conn.execute("INSERT INTO consumables (name,unit,on_hand,reorder_level,label_sku_code,label_package)"
-                         " VALUES (?,'ea',0,0,?,?)", (name, sku["code"], pkg))
-    # Products that use no labels: their label items are removed once. One that already has stock history (a ledger line or a run's label commit) is kept
-    # as it is, so nothing in the records is orphaned, and no new label stock is deducted for the product (see _commit_label_stock).
-    def remove_unused_labels():
-        gone = conn.execute(
-            "DELETE FROM consumables WHERE label_sku_code IN (SELECT code FROM fg_skus WHERE COALESCE(uses_labels,1)=0)"
-            " AND id NOT IN (SELECT consumable_id FROM consumable_txns) AND id NOT IN (SELECT consumable_id FROM run_label_commits)"
-            " AND id NOT IN (SELECT consumable_id FROM sds_items)").rowcount
-        kept = conn.execute("SELECT COUNT(*) FROM consumables WHERE label_sku_code IN (SELECT code FROM fg_skus WHERE COALESCE(uses_labels,1)=0)").fetchone()[0]
-        if kept:
-            logger.warning("%d label item(s) of products without labels were kept because they have stock history.", kept)
-        return gone
-    run_once(conn, "remove_labels_of_label_free_skus", remove_unused_labels)
+    # KW-107: finished-good labels and Sample Point vessels are no longer inventory. Once: the vessels become the sample_containers list, then every
+    # label item and every sample-container item is deleted WITH its history (decision N. Wrana 2026-12-10), except a vessel that a run's Packaging,
+    # a pre-processing pack-out or a finished-goods lot uses, which stays as an ordinary packaging container.
+    run_once(conn, "labels_samples_exit_kw107", lambda: labels_samples_exit(conn))
     # Product release: every run finalized before the process existed is
     # grandfathered as released (one SYSTEM audit event each, no review hash),
     # so lots already in stock stay sellable. Runs finalized from now on get a
@@ -6516,7 +6611,7 @@ def likely_duplicate_items(conn, chemical, manufacturer, grade, form, organic):
     if not all(key):
         return []
     out = []
-    for r in conn.execute("SELECT * FROM consumables WHERE COALESCE(is_container,0)=0 AND label_sku_code IS NULL ORDER BY name"):
+    for r in conn.execute("SELECT * FROM consumables WHERE COALESCE(is_container,0)=0 ORDER BY name"):
         if ([_item_norm(r["chemical"] or r["reagent_type"]), _item_norm(r["manufacturer"]), _item_set(r["grade"])] == key
                 and _item_set(r["form"]) == _item_set(form) and bool(r["organic"]) == bool(organic)):
             out.append({"id": r["id"], "name": r["name"], "itemNumber": r["item_number"]})
@@ -9501,6 +9596,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.route_losses(method, seg, query, conn, user)
         if seg[:2] == ["api", "loss-causes"]:
             return self.route_loss_causes(method, seg, conn, user)
+        if seg[:2] == ["api", "sample-containers"]:
+            return self.route_sample_containers(method, seg, conn, user)
         if seg == ["api", "requisition-contact"] and method == "GET":
             return requisition_contact_get(conn)
         if seg == ["api", "requisition-contact"] and method == "PUT":
@@ -9776,14 +9873,12 @@ class Handler(BaseHTTPRequestHandler):
         # admin CRUD view fetches /api/sop-documents itself.
         sops = [dict(id=r["id"], name=r["name"], key=r["key"], hasFile=bool(r["stored_name"]), status=r["status"], revision=r["revision"], docNumber=r["doc_number"])
                 for r in conn.execute("SELECT id, name, key, stored_name, status, revision, doc_number FROM sop_documents WHERE status!='retired' ORDER BY name")]
-        # Every container type (Packaging output units and Sample Point
-        # vessels alike) is just a consumable with is_container=1 -- exposed
-        # here (not just via /api/consumables) so the production log's
-        # Packaging/Sample Point dropdowns have it without an extra fetch.
+        # Every packaging container is a consumable with is_container=1 -- exposed here (not just via /api/consumables) so the
+        # production log's Packaging dropdown has it without an extra fetch. The Sample Point vessels are the separate
+        # sample_containers list (KW-107: not inventory).
         containers = [dict(id=r["id"], name=r["name"], unit=r["unit"], onHand=r["on_hand"],
                           reorderLevel=r["reorder_level"], costPerUnit=r["cost_per_unit"],
-                          location=r["location"], litresEach=r["litres_each"],
-                          isSampleContainer=bool(r["is_sample_container"]), isIbc=bool(r["is_ibc"]),
+                          location=r["location"], litresEach=r["litres_each"], isIbc=bool(r["is_ibc"]),
                           low=(r["on_hand"] <= r["reorder_level"]))
                      for r in conn.execute("SELECT * FROM consumables WHERE is_container=1 ORDER BY name")]
         qc_fields = [dict(id=f[0], stage=f[1], stageLabel=f[2], subtitle=f[3], label=f[4], unit=f[5])
@@ -9793,6 +9888,7 @@ class Handler(BaseHTTPRequestHandler):
                 "sops": sops, "libraryPending": library_pending_count(conn),
                 "sopSpots": list(SOP_SPOT_INFO.values()), "sopLinks": self._sop_links_by_spot(conn),
                 "settings": get_settings(conn), "containers": containers, "containerAliases": container_name_aliases(conn),
+                "sampleContainers": sample_containers_list(conn),
                 "qcFields": qc_fields, "requiredFields": required_keys_by_stage(),
                 "lossStages": LOSS_STAGES, "lossKinds": [{"code": c, "name": n, "unit": u} for c, n, u in LOSS_KINDS], "lossDisposal": LOSS_DISPOSAL,
                 "lossCauses": [{"id": r["id"], "name": r["name"]} for r in conn.execute("SELECT id, name FROM loss_causes WHERE active=1 ORDER BY sort_order, id")],
@@ -10118,7 +10214,7 @@ class Handler(BaseHTTPRequestHandler):
             "SELECT COALESCE(SUM(qty*litres_each),0) l FROM fg_lots WHERE status NOT IN ('sold','disposed')").fetchone()["l"]
         consum = [dict(id=r["id"], name=r["name"], unit=r["unit"], onHand=r["on_hand"],
                        reorderLevel=r["reorder_level"], low=(r["on_hand"] <= r["reorder_level"]),
-                       category={"LBL": "label", "PKG": "packaging", "SMP": "packaging"}.get(item_category(r), "reagent"))
+                       category="packaging" if item_category(r) == "PKG" else "reagent")
                   for r in conn.execute("SELECT * FROM consumables ORDER BY name")]
         runs = [run_public(r) for r in conn.execute(
             "SELECT * FROM production_runs WHERE status='completed' ORDER BY run_date DESC, id DESC LIMIT 5")]
@@ -10681,12 +10777,12 @@ class Handler(BaseHTTPRequestHandler):
             reqs.append({"reqNumber": q["req_number"], "labName": q["lab_name"], "poNumber": q["po_number"], "nSamples": n,
                          "analyses": ", ".join(names), "date": ymd(q["created_at"])})
         # materials from the inventory ledger (ref = processing lot)
-        order = {"reagent": 0, "packaging": 1, "sample": 2, "label": 3}
-        names_c = {"reagent": "Reagents", "packaging": "Packaging", "sample": "Sample containers", "label": "FG labels"}
+        order = {"reagent": 0, "packaging": 1}
+        names_c = {"reagent": "Reagents", "packaging": "Packaging"}
         agg = {}
-        for t in conn.execute("SELECT t.delta, t.reason, c.name, c.unit, c.is_container, c.label_sku_code FROM consumable_txns t "
+        for t in conn.execute("SELECT t.delta, t.reason, c.name, c.unit, c.is_container FROM consumable_txns t "
                               "JOIN consumables c ON c.id=t.consumable_id WHERE t.ref=?", (r["processing_lot"],)):
-            cat = self._yu_category(t["reason"], t["is_container"], t["label_sku_code"])
+            cat = self._yu_category(t["reason"], t["is_container"])
             if cat:
                 k = (cat, t["name"], t["unit"])
                 agg[k] = agg.get(k, 0) - (t["delta"] or 0)
@@ -11424,6 +11520,69 @@ class Handler(BaseHTTPRequestHandler):
             return {"causes": self._loss_causes_list(conn)}
         raise ApiError(404, "Unknown loss cause endpoint")
 
+    # ---- KW-107: the Sample Point vessels (an admin-edited list, not inventory) ---------------- #
+    def _sample_container_fields(self, d, base):
+        """The cleaned (name, amount, unit, active, sort_order) of a create / edit: a value left out keeps `base`'s."""
+        name = clean_item_text(d.get("name"), 80) if "name" in d else base["name"]
+        if not name:
+            raise ApiError(400, "Container name is required")
+        amount = base["amount"]
+        if "amount" in d:
+            if d["amount"] in (None, ""):
+                amount = None
+            else:
+                amount = numn(d["amount"])
+                if amount is None or amount <= 0:
+                    raise ApiError(400, "What one container holds must be a number above 0")
+        unit = (d.get("unit") or "").strip() if "unit" in d else base["amount_unit"]
+        if amount is not None and unit not in SAMPLE_CONTAINER_UNITS:
+            raise ApiError(400, "Unit must be mL or g")
+        if amount is None:
+            unit = None
+        active = (1 if d["active"] not in (False, 0, "0") else 0) if "active" in d else base["active"]
+        order = int(num(d["sortOrder"], base["sort_order"])) if "sortOrder" in d else base["sort_order"]
+        return {"name": name, "amount": amount, "amount_unit": unit, "active": active, "sort_order": order}
+
+    def route_sample_containers(self, method, seg, conn, user):
+        if seg == ["api", "sample-containers"] and method == "GET":
+            return {"containers": sample_containers_list(conn)}
+        if seg == ["api", "sample-containers"] and method == "POST":
+            self._require_admin(user)
+            top = conn.execute("SELECT COALESCE(MAX(sort_order),0) m FROM sample_containers").fetchone()["m"]
+            new = self._sample_container_fields(self._body_json(), {"name": None, "amount": None, "amount_unit": None, "active": 1, "sort_order": top + 10})
+            if conn.execute("SELECT 1 FROM sample_containers WHERE name=? COLLATE NOCASE", (new["name"],)).fetchone():
+                raise ApiError(409, "A sample container with that name already exists")
+            cur = conn.execute("INSERT INTO sample_containers (name, amount, amount_unit, active, sort_order, created_at) VALUES (?,?,?,?,?,?)",
+                               (new["name"], new["amount"], new["amount_unit"], new["active"], new["sort_order"], now_iso()))
+            conn.execute("INSERT INTO config_log (area,key,field,old_value,new_value,changed_by,changed_at) VALUES ('sample-container',?,?,?,?,?,?)",
+                         (str(cur.lastrowid), "Container added: %s" % new["name"], None,
+                          "%s %s" % (coa_num(new["amount"], 4), new["amount_unit"]) if new["amount"] else "amount not given", user["name"], now_iso()))
+            return {"containers": sample_containers_list(conn), "id": cur.lastrowid}
+        if len(seg) == 3 and seg[2].isdigit() and method == "PUT":
+            self._require_admin(user)
+            r = conn.execute("SELECT * FROM sample_containers WHERE id=?", (int(seg[2]),)).fetchone()
+            if not r:
+                raise ApiError(404, "Sample container not found")
+            new = self._sample_container_fields(self._body_json(), r)
+            if new["name"].lower() != r["name"].lower() and conn.execute(
+                    "SELECT 1 FROM sample_containers WHERE name=? COLLATE NOCASE AND id!=?", (new["name"], r["id"])).fetchone():
+                raise ApiError(409, "A sample container with that name already exists")
+            labels = {"name": "Name", "amount": "Holds", "amount_unit": "Unit", "active": "Active", "sort_order": "Sort order"}
+            for col, label in labels.items():
+                if new[col] != r[col]:
+                    show = (lambda v: "yes" if v else "no") if col == "active" else (lambda v: "" if v is None else str(coa_num(v, 4) if col == "amount" else v))
+                    conn.execute("INSERT INTO config_log (area,key,field,old_value,new_value,changed_by,changed_at) VALUES ('sample-container',?,?,?,?,?,?)",
+                                 (str(r["id"]), label, show(r[col]), show(new[col]), user["name"], now_iso()))
+            conn.execute("UPDATE sample_containers SET name=?, amount=?, amount_unit=?, active=?, sort_order=? WHERE id=?",
+                         (new["name"], new["amount"], new["amount_unit"], new["active"], new["sort_order"], r["id"]))
+            return {"containers": sample_containers_list(conn)}
+        if len(seg) == 4 and seg[2].isdigit() and seg[3] == "log" and method == "GET":
+            self._require_admin(user)
+            return {"log": [dict(x) for x in conn.execute(
+                "SELECT field, old_value AS old, new_value AS new, changed_by AS by, changed_at AS at FROM config_log WHERE area='sample-container' AND key=? ORDER BY id",
+                (seg[2],))]}
+        raise ApiError(404, "Unknown sample container endpoint")
+
     # ---- Samples: catalogue, retention inventory, cart, lab requisitions ---------------- #
     SAMPLE_SQL = (
         "SELECT s.*, r.processing_lot, r.run_date, r.sku_code, q.req_number, q.lab_name AS req_lab, q.attachment_id AS req_att, "
@@ -11882,10 +12041,6 @@ class Handler(BaseHTTPRequestHandler):
         run = conn.execute("SELECT * FROM production_runs WHERE id=?", (run_id,)).fetchone()
         lab = conn.execute("SELECT * FROM labs WHERE id=?", (lab_id,)).fetchone()
         an = {a["id"]: a for a in conn.execute("SELECT * FROM lab_analyses WHERE lab_id=?", (lab_id,))}
-        vols = {r_["name"]: r_["litres_each"] for r_ in conn.execute("SELECT name, litres_each FROM consumables WHERE is_sample_container=1")}
-        for old_name, cur_name in container_name_aliases(conn).items():            # a sample row written under an earlier name of the vessel (KW-90)
-            if cur_name in vols:
-                vols.setdefault(old_name, vols[cur_name])
         sample_rows = []
         scan_pool = list(an.values())
 
@@ -11918,8 +12073,8 @@ class Handler(BaseHTTPRequestHandler):
         for n, (sid, ids) in enumerate(items, 1):
             s = conn.execute("SELECT * FROM samples WHERE id=?", (sid,)).fetchone()
             sample_rows.append(dict({"n": str(n), "id": (s["id_simplified"] or lot_simplified(run["processing_lot"])),
-                            "container_qty": "1", "volume": container_volume(vols.get(s["container"]), s["container"]),
-                            "volume_text": volume_text([container_volume(vols.get(s["container"]), s["container"])]),
+                            "container_qty": "1", "volume": sample_container_volume(conn, s["container"]),           # KW-107: from the sample-container list
+                            "volume_text": volume_text([sample_container_volume(conn, s["container"])]),
                             "id_detailed": s["id_detailed"] or "", "id_simplified": s["id_simplified"] or "", "code": s["sample_code"], "stage": sample_stage_info(s["stage"])[1], "type": s["type"] or "",
                                 "description": s["description"] or "", "container": s["container"] or "",
                                 "collected": (s["collected_at"] or "").replace("T", " ")[:16],
@@ -12809,9 +12964,7 @@ class Handler(BaseHTTPRequestHandler):
         return dict(id=r["id"], name=r["name"], unit=r["unit"], onHand=r["on_hand"],
                     reorderLevel=r["reorder_level"], costPerUnit=r["cost_per_unit"],
                     location=r["location"], isContainer=bool(r["is_container"]),
-                    litresEach=r["litres_each"], isSampleContainer=bool(r["is_sample_container"]),
-                    itemNumber=r["item_number"], labelSku=r["label_sku_code"],
-                    labelPackage=r["label_package"], isCipAgent=bool(r["is_cip_agent"]),
+                    litresEach=r["litres_each"], itemNumber=r["item_number"], isCipAgent=bool(r["is_cip_agent"]),
                     reagentType=r["reagent_type"], organic=bool(r["organic"]), low=(r["on_hand"] <= r["reorder_level"]),
                     manufacturer=r["manufacturer"], manufacturerCode=r["manufacturer_code"], grade=r["grade"], form=r["form"], chemical=r["chemical"],
                     systemKey=r["system_key"], locked=r["system_key"] in LOCKED_SYSTEM_KEYS, isTypeDefault=bool(r["is_type_default"]), isIbc=bool(r["is_ibc"]),
@@ -13393,9 +13546,9 @@ class Handler(BaseHTTPRequestHandler):
         """What a run used, item by item, with the lots it came from. `untraced` is the part of the ledger usage that no lot covers (stock received before lots were
         recorded, or more used than the lots held)."""
         used, meta = {}, {}
-        for x in conn.execute("SELECT t.delta, t.reason, c.id cid, c.name, c.unit, c.item_number, c.is_container, c.label_sku_code FROM consumable_txns t "
+        for x in conn.execute("SELECT t.delta, t.reason, c.id cid, c.name, c.unit, c.item_number, c.is_container FROM consumable_txns t "
                               "JOIN consumables c ON c.id=t.consumable_id WHERE t.ref=?", (r["processing_lot"],)):
-            cat = self._yu_category(x["reason"], x["is_container"], x["label_sku_code"])
+            cat = self._yu_category(x["reason"], x["is_container"])
             if cat:
                 used[x["cid"]] = used.get(x["cid"], 0) - (x["delta"] or 0)
                 meta[x["cid"]] = (cat, x["name"], x["unit"], x["item_number"])
@@ -13407,7 +13560,7 @@ class Handler(BaseHTTPRequestHandler):
             if u["consumable_id"] not in meta:
                 c = conn.execute("SELECT name, unit, item_number FROM consumables WHERE id=?", (u["consumable_id"],)).fetchone()
                 meta[u["consumable_id"]] = ("reagent", c["name"], c["unit"], c["item_number"])
-        order = {"reagent": 0, "packaging": 1, "sample": 2, "label": 3}
+        order = {"reagent": 0, "packaging": 1}
         out = []
         for cid, (cat, name, unit, number) in sorted(meta.items(), key=lambda kv: (order.get(kv[1][0], 9), kv[1][1])):
             total = round(used.get(cid, 0), 4)
@@ -13672,32 +13825,17 @@ class Handler(BaseHTTPRequestHandler):
                                              lotsRemaining=round(lots.get(r["id"], (0, 0))[1], 4), packs=packs.get(r["id"], []), suppliers=suppliers.get(r["id"], [])) for r in rows]}
             if method == "POST":
                 d = self._body_json()
-                label_sku = (d.get("labelSku") or "").strip()
-                label_package = (d.get("labelPackage") or "").strip()
-                is_label = bool(label_sku or label_package)
+                if d.get("labelSku") or d.get("labelPackage"):
+                    raise ApiError(400, "Finished-good labels are no longer tracked as inventory items (KW-107)")
+                if d.get("isSampleContainer") in (True, 1, "1", "true"):
+                    raise ApiError(400, "Sample containers are no longer inventory items: add one in Admin, Sample containers (KW-107)")
                 name = (d.get("name") or "").strip()
-                if is_label:
-                    # A finished-good label: one item per (SKU, package type),
-                    # named automatically, deducted 1 per finished unit at
-                    # finalize. Admin-only, like any new container type.
-                    self._require_admin(user)
-                    sku_row = conn.execute("SELECT name, COALESCE(uses_labels,1) u FROM fg_skus WHERE code=?", (label_sku,)).fetchone()
-                    if not sku_row:
-                        raise ApiError(400, "Choose a product SKU for this label")
-                    if not sku_row["u"]:
-                        raise ApiError(400, "%s uses no finished-good labels" % sku_row["name"])
-                    if label_package not in packaging_container_litres_map(conn, current_only=True):
-                        raise ApiError(400, "Choose a package type for this label")
-                    if conn.execute("SELECT 1 FROM consumables WHERE label_sku_code=? AND label_package=?",
-                                    (label_sku, label_package)).fetchone():
-                        raise ApiError(409, "A label for that SKU and package type already exists")
-                    name = name or "FG Label - %s - %s" % (sku_row["name"], label_package)
                 if not name:
                     raise ApiError(400, "Name is required")
-                is_container = bool(d.get("isContainer")) and not is_label
+                is_container = bool(d.get("isContainer"))
                 # Anyone can add a general reagent (unchanged); only an
                 # admin can introduce a new container type (Packaging output
-                # unit or Sample Point vessel) -- editing/receiving/using an
+                # unit) -- editing/receiving/using an
                 # existing one stays open to everyone below.
                 if is_container:
                     self._require_admin(user)
@@ -13706,20 +13844,19 @@ class Handler(BaseHTTPRequestHandler):
                 if conn.execute("SELECT 1 FROM consumable_name_history WHERE LOWER(old_name)=LOWER(?)", (name,)).fetchone():
                     raise ApiError(409, "That name belonged to another item before it was renamed; choose another name")
                 item_number = self._clean_item_number(conn, d.get("itemNumber"))
-                unit = "ea" if is_label else self.normalize_unit(d.get("unit") or "ea")
+                unit = self.normalize_unit(d.get("unit") or "ea")
                 location = self._ensure_location(conn, d.get("location"))
                 litres_each = numn(d.get("litresEach")) if is_container else None
-                is_sample = 1 if (is_container and d.get("isSampleContainer")) else 0
                 is_ibc_new = 1 if (is_container and d.get("isIbc") in (True, 1, "1", "true") and litres_each) else 0
                 # Only a plain reagent can be a CIP cleaning agent (offered on
-                # CIP log lines) -- not a container or a label.
-                is_cip = 1 if (d.get("isCipAgent") and not is_container and not is_label) else 0
+                # CIP log lines) -- not a container.
+                is_cip = 1 if (d.get("isCipAgent") and not is_container) else 0
                 if is_cip:
                     self._require_admin(user)
                 rtype = (d.get("reagentType") or "").strip() or None
-                if rtype and (rtype not in self.REAGENT_RUN_COLUMNS or is_container or is_label):
+                if rtype and (rtype not in self.REAGENT_RUN_COLUMNS or is_container):
                     raise ApiError(400, "Reagent type must be one of: %s" % ", ".join(self.REAGENT_RUN_COLUMNS))
-                plain = not is_container and not is_label              # a reagent or CIP agent (KW-86)
+                plain = not is_container              # a reagent or CIP agent (KW-86)
                 maker = clean_item_text(d.get("manufacturer"), 120)
                 maker_code = clean_item_text(d.get("manufacturerCode"), 60)
                 grade = clean_item_list(d.get("grade"), 120) if plain else None
@@ -13737,17 +13874,15 @@ class Handler(BaseHTTPRequestHandler):
                                             "add it as an approved supplier of that item." % ", ".join(x["name"] for x in dups), "likely_duplicate", {"duplicates": dups})
                 cur = conn.execute(
                     "INSERT INTO consumables (name,unit,on_hand,reorder_level,cost_per_unit,location,"
-                    "is_container,litres_each,is_sample_container,item_number,label_sku_code,label_package,"
-                    "is_cip_agent) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "is_container,litres_each,item_number,is_cip_agent) VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (name, unit, num(d.get("onHand")),
                      num(d.get("reorderLevel")), numn(d.get("costPerUnit")), location,
-                     1 if is_container else 0, litres_each, is_sample, item_number,
-                     label_sku if is_label else None, label_package if is_label else None, is_cip))
+                     1 if is_container else 0, litres_each, item_number, is_cip))
                 if rtype:
                     conn.execute("UPDATE consumables SET reagent_type=? WHERE id=?", (rtype, cur.lastrowid))
                 if is_ibc_new:
                     conn.execute("UPDATE consumables SET is_ibc=1 WHERE id=?", (cur.lastrowid,))
-                if d.get("organic") in (True, 1, "1", "true") and not is_container and not is_label:
+                if d.get("organic") in (True, 1, "1", "true") and not is_container:
                     conn.execute("UPDATE consumables SET organic=1 WHERE id=?", (cur.lastrowid,))
                 conn.execute("UPDATE consumables SET manufacturer=?, manufacturer_code=?, grade=?, form=?, chemical=? WHERE id=?", (maker, maker_code, grade, form, chemical, cur.lastrowid))
                 bits = [("%s: %s" % (lab, val)) for lab, val in (("Chemical", chemical), ("Manufacturer", maker), ("Product code", maker_code), ("Grade", grade), ("Form", form)) if val]
@@ -13808,7 +13943,7 @@ class Handler(BaseHTTPRequestHandler):
             counted = numn(d.get("counted"))
             if counted is None or counted < 0:
                 raise ApiError(400, "Enter the quantity counted (zero or more)")
-            if (c["is_container"] or c["label_sku_code"]) and abs(counted - round(counted)) > 1e-9:
+            if c["is_container"] and abs(counted - round(counted)) > 1e-9:
                 raise ApiError(400, "%s is counted in whole units" % c["name"])
             reason = (d.get("reason") or "").strip()
             if reason not in self.COUNT_REASONS:
@@ -13856,13 +13991,13 @@ class Handler(BaseHTTPRequestHandler):
             location = self._ensure_location(conn, d["location"]) if "location" in d else c["location"]
             item_number = ((self._clean_item_number(conn, d["itemNumber"], cid) or c["item_number"])
                            if "itemNumber" in d else c["item_number"])
-            if "organic" in d and not c["is_container"] and not c["label_sku_code"]:
+            if "organic" in d and not c["is_container"]:
                 new_org = 1 if d["organic"] in (True, 1, "1", "true") else 0
                 if new_org != (c["organic"] or 0):                   # organic status decides which products an item may go into: every change is attributed
                     conn.execute("UPDATE consumables SET organic=? WHERE id=?", (new_org, cid))
                     conn.execute("INSERT INTO config_log (area,key,field,old_value,new_value,changed_by,changed_at) VALUES ('inventory_item',?,?,?,?,?,?)",
                                  (c["name"], "Organic grade", "yes" if c["organic"] else "no", "yes" if new_org else "no", user["name"] if user else None, now_iso()))
-            plain = not c["is_container"] and not c["label_sku_code"]
+            plain = not c["is_container"]
             changes = []
             for key, col, label, n, identity, plain_only in (("manufacturer", "manufacturer", "Manufacturer", 120, True, False), ("manufacturerCode", "manufacturer_code", "Manufacturer product code", 60, False, False),
                                                               ("chemical", "chemical", "Chemical", 80, True, True), ("grade", "grade", "Grade", 120, True, True),
@@ -13905,13 +14040,11 @@ class Handler(BaseHTTPRequestHandler):
                                  (c["name"], "Counts as an IBC", "yes" if c["is_ibc"] else "no", "yes" if want_ibc else "no", user["name"] if user else None, now_iso()))
             conn.execute(
                 "UPDATE consumables SET reorder_level=?, cost_per_unit=?, location=?, litres_each=?,"
-                " is_sample_container=?, item_number=? WHERE id=?",
+                " item_number=? WHERE id=?",
                 (num(d["reorderLevel"]) if "reorderLevel" in d else c["reorder_level"],
                  numn(d["costPerUnit"]) if "costPerUnit" in d else c["cost_per_unit"],
                  location,
                  (numn(d["litresEach"]) if "litresEach" in d else c["litres_each"]) if c["is_container"] else None,
-                 (1 if d.get("isSampleContainer") else 0) if "isSampleContainer" in d
-                 else c["is_sample_container"],
                  item_number,
                  cid))
             return {"ok": True}
@@ -14173,7 +14306,7 @@ class Handler(BaseHTTPRequestHandler):
         who = user["name"] if user else None
         if locked and ("isIbc" in d and bool(d.get("isIbc")) != bool(c["is_ibc"])):
             raise ApiError(409, "%s is a locked system item: what it is cannot be changed" % c["name"])
-        if locked and (("litresEach" in d and (numn(d.get("litresEach")) or None) != (c["litres_each"] or None)) or ("isSampleContainer" in d and bool(d.get("isSampleContainer")) != bool(c["is_sample_container"]))):
+        if locked and "litresEach" in d and (numn(d.get("litresEach")) or None) != (c["litres_each"] or None):
             raise ApiError(409, "%s is a locked system item: what it is cannot be changed" % c["name"])
         if "name" in d:
             new = clean_item_text(d.get("name"), 120)
@@ -14182,8 +14315,6 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(403, "Only an administrator can rename an item")
                 if locked:
                     raise ApiError(409, "%s is a locked system item and cannot be renamed" % c["name"])
-                if c["label_sku_code"]:
-                    raise ApiError(400, "A finished-good label follows its container: rename the container and its labels are renamed with it")
                 if not new:
                     raise ApiError(400, "Enter the new name")
                 reason = clean_item_text(d.get("renameReason"), 300)
@@ -14192,25 +14323,7 @@ class Handler(BaseHTTPRequestHandler):
                 if (conn.execute("SELECT 1 FROM consumables WHERE LOWER(name)=LOWER(?) AND id!=?", (new, c["id"])).fetchone()
                         or conn.execute("SELECT 1 FROM consumable_name_history WHERE LOWER(old_name)=LOWER(?) AND consumable_id!=?", (new, c["id"])).fetchone()):
                     raise ApiError(409, "That name is already used (or belonged to another item before it was renamed)")
-                # KW-90: the finished-good labels of a container follow its name (a label whose name was typed by hand keeps its name; its package text follows)
-                labels = []
-                if c["is_container"]:
-                    for lab in conn.execute("SELECT * FROM consumables WHERE label_sku_code IS NOT NULL AND label_package=?", (c["name"],)).fetchall():
-                        sku = conn.execute("SELECT name FROM fg_skus WHERE code=?", (lab["label_sku_code"],)).fetchone()
-                        sku_name = sku["name"] if sku else lab["label_sku_code"]
-                        lab_new = "FG Label - %s - %s" % (sku_name, new) if lab["name"] == "FG Label - %s - %s" % (sku_name, c["name"]) else lab["name"]
-                        if lab_new != lab["name"] and (conn.execute("SELECT 1 FROM consumables WHERE LOWER(name)=LOWER(?) AND id!=?", (lab_new, lab["id"])).fetchone()
-                                                       or conn.execute("SELECT 1 FROM consumable_name_history WHERE LOWER(old_name)=LOWER(?) AND consumable_id!=?", (lab_new, lab["id"])).fetchone()):
-                            raise ApiError(409, "The label %s cannot be renamed to %s: that name is already used" % (lab["name"], lab_new))
-                        labels.append((lab, lab_new))
                 conn.execute("UPDATE consumables SET name=? WHERE id=?", (new, c["id"]))
-                for lab, lab_new in labels:
-                    conn.execute("UPDATE consumables SET name=?, label_package=? WHERE id=?", (lab_new, new, lab["id"]))
-                    note = "Follows container %s -> %s: %s" % (c["name"], new, reason)
-                    if lab_new != lab["name"]:
-                        conn.execute("INSERT INTO consumable_name_history (consumable_id,old_name,new_name,reason,changed_by,changed_at) VALUES (?,?,?,?,?,?)", (lab["id"], lab["name"], lab_new, note, who, now_iso()))
-                        conn.execute("INSERT INTO config_log (area,key,field,old_value,new_value,changed_by,changed_at) VALUES ('inventory_item',?,?,?,?,?,?)", (lab_new, "Name", lab["name"], lab_new, who, now_iso()))
-                    conn.execute("INSERT INTO config_log (area,key,field,old_value,new_value,changed_by,changed_at) VALUES ('inventory_item',?,?,?,?,?,?)", (lab_new, "Package", c["name"], new, who, now_iso()))
                 conn.execute("INSERT INTO consumable_name_history (consumable_id,old_name,new_name,reason,changed_by,changed_at) VALUES (?,?,?,?,?,?)", (c["id"], c["name"], new, reason, who, now_iso()))
                 conn.execute("INSERT INTO config_log (area,key,field,old_value,new_value,changed_by,changed_at) VALUES ('inventory_item',?,?,?,?,?,?)", (new, "Name", c["name"], new, who, now_iso()))
                 conn.execute("INSERT INTO config_log (area,key,field,old_value,new_value,changed_by,changed_at) VALUES ('inventory_item',?,?,?,?,?,?)", (new, "Reason for rename", None, reason, who, now_iso()))
@@ -14222,7 +14335,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(403, "Only an administrator can choose the default item of a reagent type")
                 if not want:
                     raise ApiError(400, "A reagent type always has a default: make another item the default instead")
-                if not c["reagent_type"] or c["is_container"] or c["label_sku_code"]:
+                if not c["reagent_type"] or c["is_container"]:
                     raise ApiError(400, "Only an item with a reagent type can be a default")
                 old = conn.execute("SELECT name FROM consumables WHERE reagent_type=? AND is_type_default=1", (c["reagent_type"],)).fetchone()
                 conn.execute("UPDATE consumables SET is_type_default=0 WHERE reagent_type=?", (c["reagent_type"],))
@@ -14241,11 +14354,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _adjust_container_stock(self, conn, name, delta, reason, ref, user_name=None):
         """Consume/refund a container consumable's on-hand stock by name, for
-        the live Sample Point deduction (add a row -> -qty, delete it -> +qty
-        back, edit qty/container -> the difference) and for the Packaging
-        table's own net-change commit (see _commit_packaging_stock). A no-op
-        if name is blank or doesn't match any consumable (e.g. a Sample Point
-        row whose container hasn't been picked yet). Never blocks on a shortage:
+        the Packaging table's own net-change commit (see _commit_packaging_stock)
+        and the pre-processing pack-out. A no-op if name is blank or doesn't
+        match any consumable. Never blocks on a shortage:
         a run proceeds and the item's on-hand simply goes negative (flagged LOW)."""
         if not name or not delta:
             return
@@ -14261,14 +14372,9 @@ class Handler(BaseHTTPRequestHandler):
         collapse into a single "Packaging saved" entry reflecting the total
         change; a container whose total qty is unchanged since the last
         commit is skipped entirely (no entry, no on-hand touch).
-
-        The matching finished-good label (item mapped to the run's SKU + that
-        container) is consumed with it, one per container, using the same
-        net-change idea (see _commit_label_stock). `sku` overrides the run's
-        stored SKU -- finalize passes the SKU it is about to save."""
-        lot_row = conn.execute("SELECT processing_lot, sku_code FROM production_runs WHERE id=?", (run_id,)).fetchone()
+        (KW-107: finished-good labels are no longer stock; `sku` is accepted for the callers and unused.)"""
+        lot_row = conn.execute("SELECT processing_lot FROM production_runs WHERE id=?", (run_id,)).fetchone()
         lot = lot_row["processing_lot"] if lot_row else None
-        sku = sku or (lot_row["sku_code"] if lot_row else None)
         current = {r["container_unit"]: (r["total"] or 0) for r in conn.execute(
             "SELECT container_unit, SUM(qty) total FROM run_packaging_entries"
             " WHERE run_id=? AND container_unit IS NOT NULL GROUP BY container_unit", (run_id,))}
@@ -14287,37 +14393,6 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 conn.execute("INSERT INTO run_packaging_commits (run_id,container_unit,committed_qty)"
                              " VALUES (?,?,?)", (run_id, unit, new_total))
-        self._commit_label_stock(conn, run_id, lot, sku, current, user_name)
-
-    @staticmethod
-    def _sku_uses_labels(conn, sku):
-        r = conn.execute("SELECT COALESCE(uses_labels,1) u FROM fg_skus WHERE code=?", (sku,)).fetchone()
-        return not r or bool(r["u"])
-
-    def _commit_label_stock(self, conn, run_id, lot, sku, container_totals, user_name=None):
-        """One finished-good label per container consumed: nets the labels the
-        run should now have used (container totals mapped through the run's SKU
-        to label items) against run_label_commits, as one ledger line per label
-        item. No label item for a SKU + container means it simply isn't tracked.
-        A shortage never blocks (same as before), it shows as low/negative."""
-        want = {}
-        if sku and self._sku_uses_labels(conn, sku):
-            aliases = container_name_aliases(conn)
-            for unit, qty in container_totals.items():
-                row = conn.execute("SELECT id FROM consumables WHERE label_sku_code=? AND label_package=?",
-                                   (sku, canonical_container_name(conn, unit, aliases))).fetchone()
-                if row and qty:
-                    want[row["id"]] = want.get(row["id"], 0) + qty
-        have = {r["consumable_id"]: r["committed_qty"] for r in conn.execute(
-            "SELECT consumable_id, committed_qty FROM run_label_commits WHERE run_id=?", (run_id,))}
-        for cid in set(want) | set(have):
-            new_qty, old_qty = want.get(cid, 0), have.get(cid, 0)
-            if new_qty == old_qty:
-                continue
-            self._consume(conn, cid, old_qty - new_qty, "FG labels (packaging saved)", lot, user_name)
-            conn.execute("INSERT INTO run_label_commits (run_id,consumable_id,committed_qty) VALUES (?,?,?)"
-                         " ON CONFLICT(run_id,consumable_id) DO UPDATE SET committed_qty=excluded.committed_qty",
-                         (run_id, cid, new_qty))
 
     # Reagents deducted from the Dilution & Preservation entries: consumable
     # name -> the production_runs column holding that run's running total kg.
@@ -15244,10 +15319,10 @@ class Handler(BaseHTTPRequestHandler):
                 if commits:
                     for unit, u in acct.items():
                         if abs(commits.get(unit, 0) - u["entries"]) > 1e-6:
-                            add("warning", "Container / label stock", r,
+                            add("warning", "Container stock", r,
                                 "%s: stock was last committed for %g unit(s) but the packaging entries total %g."
                                 % (unit, commits.get(unit, 0), u["entries"]),
-                                "Re-commit the net difference to container and label stock.", "recommit_stock")
+                                "Re-commit the net difference to container stock.", "recommit_stock")
             for l in conn.execute("SELECT * FROM fg_lots WHERE run_id=?", (rid,)).fetchall():
                 if (l["qty"] or 0) < 0:
                     add("error", "Finished goods", r, "Lot %s has a negative quantity (%g)." % (l["fg_lot_number"], l["qty"]))
@@ -17042,33 +17117,29 @@ class Handler(BaseHTTPRequestHandler):
             conn.execute("UPDATE run_sample_points SET %s WHERE id=?" % sets, (*updates.values(), spid))
 
     # The LKE characterization Sample Point (Dilution & Preservation) starts with these samples
-    # on every new run: (type, description, qty, container). Container stock is consumed like any
-    # other sample row (and refunded if the row or the draft is removed); a shortage never blocks
-    # creating the run, it just shows as low/negative stock.
+    # on every new run: (type, description, qty, container). KW-107: sample containers are not
+    # stock, so nothing is deducted; the container is the sample-container list's entry with that
+    # key under its current name (the standard name when the entry is gone or switched off).
     DEFAULT_LKE_SAMPLES = [
         ("Liquid", "Microbial", 1, "50 mL falcon tube"),
         ("Liquid", "Metals & Nutrients", 2, "50 mL falcon tube"),
         ("Liquid", "Retention", 4, "50 mL falcon tube"),
         ("Liquid", "R&D", 2, "1 L bottle"),
     ]
+    SAMPLE_CONTAINER_KEYS = {"50 mL falcon tube": "sample_falcon_50ml", "100 g sample bag": "sample_bag_100g", "1 L bottle": "sample_bottle_1l"}
 
     def _seed_default_samples(self, conn, run_id, lot, user):
-        uname = user["name"] if user else None
         for typ, desc, qty, container in self.DEFAULT_LKE_SAMPLES:
-            std_item = self._consumable_by_key(conn, {"50 mL falcon tube": "sample_falcon_50ml", "1 L bottle": "sample_bottle_1l"}.get(container, ""), container)
-            container = std_item["name"] if std_item else container                          # KW-90: the standard vessel under its current name
+            container = sample_container_by_key(conn, self.SAMPLE_CONTAINER_KEYS.get(container, "")) or container
             conn.execute("INSERT INTO run_sample_points (run_id,type,description,qty,container,stage,created_at,min_qty)"
                          " VALUES (?,?,?,?,?,'packaging',?,?)", (run_id, typ, desc, qty, container, now_iso(), qty))
-            row = self._consumable_by_name(conn, container)
-            if row:
-                self._consume(conn, row["id"], -qty, "Sample point added (default)", lot, uname)
 
     # Sample Point defaults, applied when the operator CHANGES the description / type (never overriding a value sent
-    # in the same request, and only when that container exists in Inventory Items):
+    # in the same request, and only when that container is on the sample-container list and in use):
     #   description Microbial          -> qty 1, 50 mL falcon tube
     #   description Metals & Nutrients -> qty 2, 50 mL falcon tube
     #   type Solid                     -> 100 g sample bag
-    SAMPLE_FALCON = ("sample_falcon_50ml", "50 mL falcon tube")             # (stable key, standard name): the default follows the item if it was renamed (KW-90)
+    SAMPLE_FALCON = ("sample_falcon_50ml", "50 mL falcon tube")             # (stable key, standard name): the default follows the list entry if it was renamed (KW-107)
     SAMPLE_BAG = ("sample_bag_100g", "100 g sample bag")
 
     def _sample_point_defaults(self, conn, old, d):
@@ -17076,8 +17147,7 @@ class Handler(BaseHTTPRequestHandler):
         d = dict(d)
 
         def current_name(item):
-            row = self._consumable_by_key(conn, item[0], item[1])
-            return row["name"] if row else None
+            return sample_container_by_key(conn, item[0])
         desc = (d.get("description") or "").strip() if "description" in d else None
         if desc and desc != (old["description"] if old else None):
             rule = {"Microbial": (1, self.SAMPLE_FALCON), "Metals & Nutrients": (2, self.SAMPLE_FALCON)}.get(desc)
@@ -17094,7 +17164,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def add_sample_point(self, conn, run_id, user):
         # A new row starts as Slurry / Microbial (what the dropdowns show), so the Microbial default
-        # (qty 1, 50 mL falcon tube) applies right away and that container is consumed now.
+        # (qty 1, 50 mL falcon tube) applies right away. KW-107: sample containers are not stock (nothing is deducted).
         d = self._body_json()
         stage = (d.get("stage") or "").strip() or None
         d.setdefault("type", "Slurry")
@@ -17105,11 +17175,6 @@ class Handler(BaseHTTPRequestHandler):
                     (run_id, stage, now_iso()))
         spid = cur.lastrowid
         self._apply_sample_point_fields(conn, spid, d)
-        row = conn.execute("SELECT * FROM run_sample_points WHERE id=?", (spid,)).fetchone()
-        if row["container"]:
-            lot = conn.execute("SELECT processing_lot FROM production_runs WHERE id=?", (run_id,)).fetchone()["processing_lot"]
-            self._adjust_container_stock(conn, row["container"], -(row["qty"] or 1), "Sample point added", lot,
-                                         user["name"] if user else None)
         return {"samplePoints": self._sample_points_public(conn, run_id)}
 
     def update_sample_point(self, conn, run_id, spid, user):
@@ -17127,19 +17192,6 @@ class Handler(BaseHTTPRequestHandler):
                 if q is not None and q < row["min_qty"]:
                     raise ApiError(400, "This is a required sample: at least %d must be taken. You can raise the quantity or add more samples." % row["min_qty"])
         d = self._sample_point_defaults(conn, row, d)
-        old_container, old_qty = row["container"], row["qty"] or 0
-        new_container = ((d["container"] or "").strip() or None) if "container" in d else old_container
-        new_qty = old_qty
-        if "qty" in d:
-            q = sample_qty(d["qty"])
-            new_qty = q if q is not None else old_qty
-        lot = conn.execute("SELECT processing_lot FROM production_runs WHERE id=?", (run_id,)).fetchone()["processing_lot"]
-        uname = user["name"] if user else None
-        if new_container == old_container:
-            self._adjust_container_stock(conn, new_container, old_qty - new_qty, "Sample point updated", lot, uname)
-        else:
-            self._adjust_container_stock(conn, old_container, old_qty, "Sample point updated (container changed)", lot, uname)
-            self._adjust_container_stock(conn, new_container, -new_qty, "Sample point updated (container changed)", lot, uname)
         self._apply_sample_point_fields(conn, spid, d)
         return {"samplePoints": self._sample_points_public(conn, run_id)}
 
@@ -17150,9 +17202,6 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(404, "Sample point entry not found")
         if row["min_qty"]:
             raise ApiError(409, "This is a required sample (%s, %s) and can't be removed. Optional samples can still be added and removed." % (row["type"], row["description"]))
-        lot = conn.execute("SELECT processing_lot FROM production_runs WHERE id=?", (run_id,)).fetchone()["processing_lot"]
-        self._adjust_container_stock(conn, row["container"], row["qty"] or 0, "Sample point removed", lot,
-                                      user["name"] if user else None)
         conn.execute("DELETE FROM run_sample_points WHERE id=?", (spid,))
         return {"samplePoints": self._sample_points_public(conn, run_id)}
 
@@ -17184,7 +17233,7 @@ class Handler(BaseHTTPRequestHandler):
     # ---- packaging edits on a FINALIZED run ------------------------------- #
     # A draft's Packaging rows only count once committed (Save / finalize). A
     # finalized run's rows are the source of truth for everything derived from
-    # them -- finished-goods lots, container + label stock, output litres -- so
+    # them -- finished-goods lots, container stock, output litres -- so
     # every add/edit/remove there re-derives those in the SAME transaction
     # (a failure, e.g. not enough stock or units already shipped, rolls the
     # edit back). Without this the Product Release page / FG lots went stale.
@@ -17210,16 +17259,16 @@ class Handler(BaseHTTPRequestHandler):
         if conn.execute("SELECT 1 FROM run_packaging_commits WHERE run_id=?", (run_id,)).fetchone():
             return
         totals = self._packaging_totals(conn, run_id)
-        run = conn.execute("SELECT sku_code FROM production_runs WHERE id=?", (run_id,)).fetchone()
         for unit, qty in totals.items():
             conn.execute("INSERT INTO run_packaging_commits (run_id,container_unit,committed_qty) VALUES (?,?,?)",
                          (run_id, unit, qty))
-            label = conn.execute("SELECT id FROM consumables WHERE label_sku_code=? AND label_package=?",
-                                 (run["sku_code"], canonical_container_name(conn, unit))).fetchone() if run and self._sku_uses_labels(conn, run["sku_code"]) else None
-            if label and qty and not conn.execute(
-                    "SELECT 1 FROM run_label_commits WHERE run_id=? AND consumable_id=?", (run_id, label["id"])).fetchone():
-                conn.execute("INSERT INTO run_label_commits (run_id,consumable_id,committed_qty) VALUES (?,?,?)",
-                             (run_id, label["id"], qty))
+
+    @staticmethod
+    def _sku_uses_labels(conn, sku):
+        """KW-32: a product SKU that finished goods can be assigned to (fg_skus.uses_labels = 1). 0 = a product whose lots have 'No SKU yet' (Sugar Kelp /
+        Macrocystis Kelp Extract). KW-107: it no longer has anything to do with label stock."""
+        r = conn.execute("SELECT COALESCE(uses_labels,1) u FROM fg_skus WHERE code=?", (sku,)).fetchone()
+        return not r or bool(r["u"])
 
     @staticmethod
     def _lot_status_for_run(run):
@@ -17279,7 +17328,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _assign_sku(self, conn, lot, sku_code, qty, user, why, for_release=False):
         """KW-32: give `qty` units of an unassigned finished-goods lot the SKU they ship as. The whole lot is renamed in place (the lot number stays: it is on the IBCs);
-        part of a lot is split into a child lot (linked to its parent and the same run). The labels of that SKU + package are deducted (stock never blocks), the act is
+        part of a lot is split into a child lot (linked to its parent and the same run). No label stock moves (KW-107); the act is
         written to the hash-chained audit trail. Returns the lot row that now carries the SKU."""
         who = user["name"] if user else None
         if lot["sku_assigned"] is not None and lot["sku_assigned"]:
@@ -17294,9 +17343,6 @@ class Handler(BaseHTTPRequestHandler):
         if qty != qty or qty <= 0 or qty > lot["qty"] or abs(qty - round(qty)) > 1e-9:
             raise ApiError(400, "Assign a whole number of units, between 1 and the %g on hand" % lot["qty"])
         qty = int(round(qty))
-        label = conn.execute("SELECT id FROM consumables WHERE label_sku_code=? AND label_package=?", (sku_code, canonical_container_name(conn, lot["package_size"]))).fetchone()
-        if label:
-            self._consume(conn, label["id"], -qty, "FG labels (SKU assigned)", lot["fg_lot_number"], who)
         now = now_iso()
         if qty >= lot["qty"]:
             conn.execute("UPDATE fg_lots SET sku_code=?, sku_assigned=1, assigned_by=?, assigned_at=? WHERE id=?", (sku_code, who, now, lot["id"]))
@@ -17310,7 +17356,7 @@ class Handler(BaseHTTPRequestHandler):
                     meaning="Finished goods %s (made as %s): %d unit(s) assigned the SKU %s%s." % (
                         lot["fg_lot_number"], lot["made_as"] or lot["sku_code"], qty, sku["name"], "" if target == lot["id"] else " (split into lot %s)" % new["fg_lot_number"]),
                     comment=why, detail={"from": lot["fg_lot_number"], "lot": new["fg_lot_number"], "madeAs": lot["made_as"] or lot["sku_code"], "sku": sku_code, "units": qty,
-                                         "labelItemDeducted": bool(label), "split": target != lot["id"]})
+                                         "split": target != lot["id"]})
         return new
 
     def _adjust_fg_lot(self, conn, run, unit, delta, unit_litres):
@@ -17343,7 +17389,7 @@ class Handler(BaseHTTPRequestHandler):
     def _sync_completed_packaging(self, conn, run_id, user, before):
         """Re-derive everything computed from a finalized run's packaging rows."""
         uname = user["name"] if user else None
-        self._commit_packaging_stock(conn, run_id, uname)     # container + FG-label stock, net change
+        self._commit_packaging_stock(conn, run_id, uname)     # container stock, net change
         run = conn.execute("SELECT * FROM production_runs WHERE id=?", (run_id,)).fetchone()
         after = self._packaging_totals(conn, run_id)
         unit_litres = packaging_container_litres_map(conn)
@@ -17687,8 +17733,6 @@ class Handler(BaseHTTPRequestHandler):
                  target_tds, location, lot_status, ts))
             fg_created.append(fg_lot)
             self._sync_fg_lot_quality(conn, run_id)
-            # (FG labels were consumed with the containers by the packaging
-            # commit above -- see _commit_label_stock.)
 
         # Required-field gate: every required production-log field must have a
         # value. Raising here rolls the whole finalize back (single transaction),
@@ -17972,20 +18016,15 @@ class Handler(BaseHTTPRequestHandler):
             conn.execute("UPDATE tote_lots SET status='in_stock', run_id=NULL WHERE id=?", (t["id"],))
         # Any container stock this draft already consumed is refunded --
         # otherwise it'd stay consumed forever against a run that no longer
-        # exists. Sample Point containers deduct live, so every current row
-        # is refunded; the Packaging table only ever commits (deducts) a net
+        # exists. The Packaging table only ever commits (deducts) a net
         # amount on Save/finalize, so only what's actually in
         # run_packaging_commits needs refunding -- any not-yet-saved edits in
         # run_packaging_entries never touched stock in the first place.
+        # (KW-107: Sample Point containers and finished-good labels are not stock.)
         uname = user["name"] if user else None
         for pc in conn.execute("SELECT container_unit, committed_qty FROM run_packaging_commits WHERE run_id=?", (rid,)):
             self._adjust_container_stock(conn, pc["container_unit"], pc["committed_qty"] or 0, note,
                                           r["processing_lot"], uname)
-        for lc in conn.execute("SELECT consumable_id, committed_qty FROM run_label_commits WHERE run_id=?", (rid,)):
-            if lc["committed_qty"]:
-                self._consume(conn, lc["consumable_id"], lc["committed_qty"], note, r["processing_lot"], uname)
-        for sp in conn.execute("SELECT container, qty FROM run_sample_points WHERE run_id=?", (rid,)):
-            self._adjust_container_stock(conn, sp["container"], sp["qty"] or 0, note, r["processing_lot"], uname)
         # Reagents (citric acid / potassium sorbate / sodium benzoate) commit a
         # net amount on Dilution & Preservation Save/finalize, so refund
         # exactly what run_reagent_commits holds.
@@ -18872,17 +18911,14 @@ class Handler(BaseHTTPRequestHandler):
                 "min": round(min(vals), 4), "max": round(max(vals), 4)}
 
     @staticmethod
-    def _yu_category(reason, is_container, label_sku):
+    def _yu_category(reason, is_container):
         """Which usage family a ledger line belongs to, or None to ignore it
-        (the Used-IBC inflow and harvest check-in aren't run consumption)."""
+        (the Used-IBC inflow and harvest check-in aren't run consumption; KW-107: neither is an old
+        Sample Point line of a vessel that stayed as a packaging container -- sample containers are not tracked)."""
         r = reason or ""
-        if r.startswith("Emptied by processing") or r.startswith("Harvest check-in"):
+        if r.startswith("Emptied by processing") or r.startswith("Harvest check-in") or r.startswith("Sample point"):
             return None
-        if label_sku:
-            return "label"
-        if is_container:
-            return "sample" if r.startswith("Sample point") else "packaging"
-        return "reagent"
+        return "packaging" if is_container else "reagent"
 
     def route_yield_usage(self, query, conn):
         """Read-only report over completed production runs: two conversion
@@ -18935,10 +18971,10 @@ class Handler(BaseHTTPRequestHandler):
         for part in chunks(lots):
             ph = ",".join("?" * len(part))
             for u in conn.execute(
-                    "SELECT t.ref, t.reason, t.delta, c.id cid, c.name, c.unit, c.is_container, c.label_sku_code"
+                    "SELECT t.ref, t.reason, t.delta, c.id cid, c.name, c.unit, c.is_container"
                     " FROM consumable_txns t JOIN consumables c ON c.id=t.consumable_id"
                     " WHERE t.ref IN (%s)" % ph, part):
-                cat = self._yu_category(u["reason"], u["is_container"], u["label_sku_code"])
+                cat = self._yu_category(u["reason"], u["is_container"])
                 if not cat:
                     continue
                 slot = usage_rows.setdefault(lot_to_id[u["ref"]], {}).setdefault(
@@ -19051,8 +19087,8 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                     items.setdefault((u["item"], u["category"], u["unit"]), []).append((g, u["amount"]))
             usage = []
-            # reagents, then packaging (incl. sample containers), then finished-goods labels
-            usage_order = {"reagent": 0, "packaging": 1, "sample": 1, "label": 2}
+            # reagents, then packaging
+            usage_order = {"reagent": 0, "packaging": 1}
             for (item, cat, unit), pairs_ in sorted(items.items(), key=lambda kv: (usage_order.get(kv[0][1], 9), kv[0][0])):
                 usage.append({
                     "item": item, "category": cat, "unit": unit,
@@ -19638,8 +19674,7 @@ def yield_usage_workbook(data):
                 continue
             th = u["perTonneHarvest"] or {}
             s.row([T(g["title"]), T(u["item"]), R1(th.get("median")), R1(th.get("min")), R1(th.get("max"))])
-    for title, cats in (("Packaging (total count used)", ("packaging", "sample")),
-                        ("Finished-goods labels (total count used)", ("label",))):
+    for title, cats in (("Packaging (total count used)", ("packaging",)),):
         s.section(title, 14)
         s.row([H("Group"), H("Item"), H("Unit"), HR("Used in"), HR("Of runs"), HR("Total")])
         for g in data["groups"]:

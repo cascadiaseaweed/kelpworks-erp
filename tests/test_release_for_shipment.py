@@ -11,6 +11,8 @@ import pytest
 from factories import METALS, MICROBIAL, finalize_run, finished_run, harvest_totes, lab_report, lots_of, sql
 from harness import Server
 
+pytestmark = pytest.mark.slow    # KW-70: skipped by the quick tier (-m "not slow"); CI runs it
+
 _names = itertools.count(1)
 
 

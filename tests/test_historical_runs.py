@@ -143,11 +143,11 @@ def test_a_counted_run_draws_only_on_stock_received_by_its_date(srv, people):
     admin = people["admin"]
     enable(admin)
     try:
-        cid = item_id(admin, "1 L bottle")
+        cid = item_id(admin, "55 gallon drum")                    # KW-107: a packaging container (the 1 L bottle is a sample container now, not an item)
         admin.post("/api/consumables/%d/receive" % cid, {"qty": 50, "supplierLot": "EARLY-BOTTLES", "receivedDate": "2026-05-01", "expiryDate": "2026-06-05"}).raise_for_status()
         admin.post("/api/consumables/%d/receive" % cid, {"qty": 50, "supplierLot": "JULY-BOTTLES", "receivedDate": "2026-07-01"}).raise_for_status()
         admin.post("/api/consumables/%d/receive" % cid, {"qty": 50, "supplierLot": "MAY-BOTTLES", "receivedDate": "2026-05-15", "expiryDate": "2027-05-15"}).raise_for_status()
-        rid, f = finish(admin, "PR-20260620-030", "2026-06-20", deduct=True, pack=((IBC, 1), ("1 L bottle", 6)))
+        rid, f = finish(admin, "PR-20260620-030", "2026-06-20", deduct=True, pack=((IBC, 1), ("55 gallon drum", 6)))
         assert f.ok, f.text
         used = {r[0]: r[1] for r in sql(srv, "SELECT l.supplier_lot, SUM(u.qty) FROM lot_uses u JOIN consumable_lots l ON l.id=u.lot_id "
                                               "WHERE u.ref='PR-20260620-030' AND u.consumable_id=? GROUP BY l.supplier_lot", (cid,))}
@@ -210,5 +210,5 @@ def test_a_normal_run_still_needs_every_required_field(srv, people):
 
 def test_received_dates_cannot_be_in_the_future(srv, people):
     admin = people["admin"]
-    cid = item_id(admin, "50 mL falcon tube")
+    cid = item_id(admin, "Citric Acid")
     assert admin.post("/api/consumables/%d/receive" % cid, {"qty": 5, "supplierLot": "FUTURE", "receivedDate": "2999-01-01"}).status == 400

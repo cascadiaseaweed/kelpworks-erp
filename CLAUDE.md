@@ -105,23 +105,27 @@ for `main` so a red run blocks the merge.
   **or** a `?token=` query param (so files/sheets can open in a browser tab).
 - **Inventory stock** (the `consumables` table, shown on the "Inventory Items" tab; the UI calls the general group
   "Reagents") moves through `_consume(conn, id, delta, reason, ref)` which updates
-  `on_hand` and logs a `consumable_txns` row (feeds the ledger). One table, three
-  groups told apart by flags: Packaging = `is_container`, finished-good labels =
-  `label_sku_code`+`label_package` set (one item per SKU + package type, deducted 1
-  per container consumed by the Packaging commit (`_commit_label_stock`, net-change via
-  `run_label_commits`) -- not the per-row Label buttons, which print internal
-  barcodes), Reagents = the rest. **Item #** = `<CAT>-<3-digit sequence>` (RGT reagent, CIP cleaning agent, PKG packaging
-  container, SMP sample container, LBL finished-good label; `item_category` / `next_item_number` / `assign_item_numbers`): auto-assigned
+  `on_hand` and logs a `consumable_txns` row (feeds the ledger). One table, two
+  groups told apart by a flag: Packaging = `is_container`, Reagents = the rest. **Item #** = `<CAT>-<3-digit sequence>` (RGT reagent, CIP cleaning agent, PKG packaging
+  container; `item_category` / `next_item_number` / `assign_item_numbers`): auto-assigned
   once (boot backfills existing items in a tidy order; new items get the next number), never reused, never encodes attributes. An admin
-  may type another unique value, but an item is never left without one. The FG-label table is grouped under a heading per SKU.
-  **Products without labels** (`fg_skus.uses_labels = 0`: Sugar Kelp Extract `SACC-LKE` and Macrocystis Kelp Extract `MACRO-LKE`, both ordinary active products listed in the SKU table of `migrate()`): no label items are
-  created at start, `_commit_label_stock` / `_ensure_packaging_baseline` deduct nothing for them, a label item cannot be added for them (400) and the "Add finished-good label" picker leaves them out; their old label items are
-  removed once (`run_once("remove_labels_of_label_free_skus")`, keeping any item that has stock history). The SKU list in `migrate()` is reference data re-applied at every start (name, targets, `active`, `uses_labels`):
+  may type another unique value, but an item is never left without one.
+  **Finished-good labels and Sample Point vessels are NOT inventory** (KW-107; tests in `tests/test_kw107_labels_samples_exit.py`): no label stock and no sample-container stock exists, nothing deducts it (packaging commit, finalize,
+  Assign SKU, Sample Point rows, a draft discard), `POST /api/consumables` refuses `labelSku` / `labelPackage` / `isSampleContainer` (400) and the prefixes LBL / SMP are no longer handed out. The columns
+  `label_sku_code`, `label_package`, `is_sample_container` and the table `run_label_commits` stay (additive schema) but are empty and unused. `run_once("labels_samples_exit_kw107")` (`labels_samples_exit`, right after
+  `assign_system_keys` in `migrate()`) copied the sample-container items into the list below, then DELETED every label item and sample-container item with every row pointing at it or its lots (`_rows_pointing_at`;
+  decision N. Wrana 2026-12-10), one append-only `deleted_records` row per item (`entity_type` `inventory_item`, ref = item number, `rowsRemovedWithIt`) and one `config_log` line (key `kw107_exit`); a vessel a run's packaging,
+  a pre-processing pack-out or an FG lot names was kept as an ordinary packaging container. FG label PRINTING is unchanged (client-side). **Sample containers** = `sample_containers` (name unique ignoring case, `amount` + `amount_unit`
+  mL | g = what one holds, `active`, `sort_order`, stable `key` on the four standard ones from `STANDARD_SAMPLE_CONTAINERS`); `GET /api/sample-containers` (everyone), `POST` / `PUT /<id>` / `GET /<id>/log` (administrator, `config_log`
+  area `sample-container`); never deleted, switched off instead; `refdata.sampleContainers` feeds the Sample Point picker (`sampleContainerOptions`: active ones plus the row's own text); `sample_container_volume` gives the requisition's
+  Total sample volume; Admin > Sample containers (`drawAdminSampleContainers`). KEEP in the clean-backup tool.
+  **Products with no SKU yet** (`fg_skus.uses_labels = 0`: Sugar Kelp Extract `SACC-LKE` and Macrocystis Kelp Extract `MACRO-LKE`, both ordinary active products listed in the SKU table of `migrate()`): the flag now only marks the
+  KW-32 products whose SKU is assigned when they ship (`_sku_uses_labels` = "may be assigned"). The SKU list in `migrate()` is reference data re-applied at every start (name, targets, `active`, `uses_labels`):
   change a product there, not in the database. Tests: `tests/test_sku_labels.py`.
-- **Stock never blocks a run.** Every consumable deduction in a production run (reagents, sample containers, packaging, FG labels,
+- **Stock never blocks a run.** Every consumable deduction in a production run (reagents, packaging,
   and Pre-Processing pack-out via `_adjust_container_stock`) just lets `on_hand` go negative (the item shows LOW); nothing raises "Not
   enough ... on hand". **Sample Point defaults** (`_sample_point_defaults`, applied when the description/type is changed, never over a
-  value sent in the same request, new rows start Slurry/Microbial): Microbial -> qty 1 + 50 mL falcon tube; Metals & Nutrients -> qty 2 +
+  value sent in the same request, new rows start Slurry/Microbial; the container is found on the sample-container list by its key, `sample_container_by_key`): Microbial -> qty 1 + 50 mL falcon tube; Metals & Nutrients -> qty 2 +
   50 mL falcon tube; type Solid -> 100 g sample bag.
   **Required samples (KW-13; tests in `tests/test_required_samples.py`)**: the four default LKE characterization samples (`Handler.DEFAULT_LKE_SAMPLES`, seeded by `_seed_default_samples`) are locked rows
   (`run_sample_points.min_qty` = the default quantity; NULL = an ordinary row): `DELETE` answers 409, a changed type / description or a quantity below `min_qty` is 400 (a bigger quantity and another container are fine),
@@ -143,25 +147,23 @@ for `main` so a red run blocks the merge.
   on edit, plus "Reason for change"). A reagent / CIP item's name changes only through the administrator-only rename below (KW-89); a container's or label's name changes through the same rename (KW-90, below), so a short name in the pattern `Chemical, form(s) - Manufacturer (grade if not food / FCC, Org)` (suggested by `suggestItemName` in app.js as the Add form is filled in; the Grade field and the pickers carry the rest) identifies what a
   run used; the signed run snapshot is unchanged (it stores the item id). The production-log pickers stay one per Item type (`buildReagentWatch`); each option adds manufacturer / grade / form when the name does not already say them.
 - **Standard items are found by KEY, not by name** (KW-89 phase 1; tests in `tests/test_item_keys.py`). `consumables.system_key` (unique) carries a stable key on the standard items (`STANDARD_ITEMS`: citric_acid, potassium_sorbate,
-  sodium_benzoate, cip_acid / cip_caustic / cip_sanitizer, ibc_new, ibc_used, drum_55, four sample vessels), assigned once from their current names (`assign_system_keys`, in `migrate()` after the start-up creation steps, so it works on an old
-  database, a new one after seeding and a clean-start one). The start-up steps that create Sodium Benzoate and the CIP agents look for the NAME **or the key**, so a renamed one is never created a second time (so are the sample vessels, the 55 gallon drum and the label items: found by name OR key, KW-90). Lookups: `_consumable_by_key`, `_used_ibc_pool` (finalize, pre-processing, the integrity check: the key, then the old name), `_reagent_legacy`, and `_consumable_by_name` also resolves an old name (alias). **`ibc_used` is
-  LOCKED** (`LOCKED_SYSTEM_KEYS`): no one, not even an administrator, can rename it or change its volume / sample-vessel flag (409); its stock can still be counted, received and written off (a write-off moves stock, it never removes the item;
-  no route deletes an item). **Rename** (`_item_name_and_default`, `PUT /api/consumables/<id> {name, renameReason}`): administrator only (403), reagents, CIP agents and containers (a finished-good label cannot be renamed alone: 400, it follows its container), a reason is required, the
+  sodium_benzoate, cip_acid / cip_caustic / cip_sanitizer, ibc_new, ibc_used, drum_55; the four sample vessels left with KW-107 and keep their keys on `sample_containers`), assigned once from their current names (`assign_system_keys`, in `migrate()` after the start-up creation steps, so it works on an old
+  database, a new one after seeding and a clean-start one). The start-up steps that create Sodium Benzoate and the CIP agents look for the NAME **or the key**, so a renamed one is never created a second time (so is the 55 gallon drum: found by name OR key, KW-90). Lookups: `_consumable_by_key`, `_used_ibc_pool` (finalize, pre-processing, the integrity check: the key, then the old name), `_reagent_legacy`, and `_consumable_by_name` also resolves an old name (alias). **`ibc_used` is
+  LOCKED** (`LOCKED_SYSTEM_KEYS`): no one, not even an administrator, can rename it or change its volume / IBC flag (409); its stock can still be counted, received and written off (a write-off moves stock, it never removes the item;
+  no route deletes an item). **Rename** (`_item_name_and_default`, `PUT /api/consumables/<id> {name, renameReason}`): administrator only (403), reagents, CIP agents and containers, a reason is required, the
   new name is unique against every current name and every name in `consumable_name_history` (409); it writes `consumable_name_history` (append-only: it is the log AND the alias list, an old name can never be given to another item), `config_log`
   ("Name", "Reason for rename") and keeps the item number, id, lots, ledger and links; screens show the CURRENT name and the Edit window lists "Previously called". **Default per reagent type:** `consumables.is_type_default` (unique per type);
   `_reagent_items` puts it first and the picker preselects it (an organic product still offers organic items first); an administrator moves it with `{isTypeDefault: true}` (logged "Default for <type>"; it cannot be switched off, only moved);
   `ensure_reagent_defaults` gives a type without one the item that came first before (so nothing changes at upgrade) at every start. The clean-start tool finds its four items by key (`SYSTEM_KEYS`, names as the fallback for an older backup) and
   `consumable_name_history` is one of its `ITEM_DEPENDENTS`.
-- **Renaming containers and labels** (KW-90 = phase 2; tests in `tests/test_container_rename.py`). The same administrator-only rename (reason, `consumable_name_history`, `config_log`) now covers containers (packaging output units, sample vessels,
+- **Renaming containers** (KW-90 = phase 2; tests in `tests/test_container_rename.py`). The same administrator-only rename (reason, `consumable_name_history`, `config_log`) now covers containers (packaging output units,
   the standard `New 1,000 L IBC Tote`; `Used 1,000 L IBC Tote` stays locked). **Records keep the name they were written with**: `run_packaging_entries` / `run_packaging_commits` / `run_sample_points.container` / `preproc_packaging.container` /
   `fg_lots.package_size` / FG lot numbers / shipment lines are NOT rewritten (the packaging rows are in the signed snapshot, so a rename never changes a release hash); every LOOKUP by that text resolves an old name to the item:
   `container_name_aliases(conn)` ({old: current}, from `consumable_name_history`), `canonical_container_name`, `packaging_container_litres_map(conn)` (also carries old names; `current_only=True` for the label picker),
   `_consumable_by_name` (stock commits, discard refunds, pre-processing pack-out, the CSV stock update). Anything that GROUPS by container uses the current name (`_packaging_totals`, `_units_accounting`, `_run_output`, the integrity check, `_adjust_fg_lot`,
-  the dashboard's finished-goods lines); finalize makes the FG lot under the CURRENT name even if the packaging row was typed with an old one. **Labels follow their container**: renaming a container renames each label item named
-  `FG Label - <product> - <container>` and sets its `label_package` in the same transaction (a hand-named label keeps its name; a taken label name is a 409 and nothing changes); a label cannot be renamed alone; label lookups use
-  `canonical_container_name`. **An IBC is a flag**: `consumables.is_ibc` ("Counts as an IBC" in the container's Edit / Add window; administrator only, logged as "Counts as an IBC"; needs a volume; the locked pool cannot change it) --
-  `is_ibc_unit(conn, unit)` replaced the old "name contains IBC" test; `run_once("ibc_flag_kw90")` set it from that rule so no stored figure changed, and `ibc_new` gets it with its key. **Start-up creation and defaults by key**: the sample
-  vessels, drum and label items look for name OR key and use the item's CURRENT name; the Sample Point defaults (`SAMPLE_FALCON`, `SAMPLE_BAG`, `DEFAULT_LKE_SAMPLES`) resolve the item by key. The SPA shows a stored old name as its current
+  the dashboard's finished-goods lines); finalize makes the FG lot under the CURRENT name even if the packaging row was typed with an old one. (Label items that followed their container are gone with KW-107.) **An IBC is a flag**: `consumables.is_ibc` ("Counts as an IBC" in the container's Edit / Add window; administrator only, logged as "Counts as an IBC"; needs a volume; the locked pool cannot change it) --
+  `is_ibc_unit(conn, unit)` replaced the old "name contains IBC" test; `run_once("ibc_flag_kw90")` set it from that rule so no stored figure changed, and `ibc_new` gets it with its key. **Start-up creation and defaults by key**: the
+  drum looks for name OR key and uses the item's CURRENT name; the Sample Point defaults (`SAMPLE_FALCON`, `SAMPLE_BAG`, `DEFAULT_LKE_SAMPLES`) resolve the container by key on the sample-container list (KW-107). The SPA shows a stored old name as its current
   name in a picker (`containerDisplay`, `refdata.containerAliases`) and stores a new text only when someone picks another value. A run amended after a rename can hold rows with the old and the new text of one container: they are one container to
   every calculation. Add a new place that stores or looks up a container by name TEXT => resolve it through the alias helpers.
 - **Reagent usage** (Citric Acid, Potassium Sorbate, Sodium Benzoate) is deducted
@@ -180,8 +182,7 @@ for `main` so a red run blocks the merge.
   tab) is a read-only report over completed runs: two conversion rates -- process
   (output L / measured `run_inputs.weight_kg`) and harvest (output L / stored
   `input_kg`, the sum of each accepted tote's average harvest weight kept on the run, KW-103) -- plus per-run consumption read from the
-  consumable ledger (`ref` = processing lot; reagents / packaging / sample containers /
-  FG labels). Group-by is a set of checkboxes (`groupBy=a,b` over `YU_DIMS`: sku, species,
+  consumable ledger (`ref` = processing lot; reagents / packaging -- KW-107: sample containers and FG labels are not tracked). Group-by is a set of checkboxes (`groupBy=a,b` over `YU_DIMS`: sku, species,
   farm, stabilization, harvest_month, processing_month); species/farm/harvest date come from
   the run's consumed totes, and a run holding several values of a ticked dimension goes in
   that dimension's "Mixed" bucket. Run rows show harvest date (tote check-in), processing
@@ -358,7 +359,7 @@ for `main` so a red run blocks the merge.
   as a badge and in the pickers). An organic product is a SKU whose name ends ` - O` (`sku_is_organic`; `refdata.skus[].organic`). For an organic product the production log's reagent pickers (`buildReagentWatch`: `organicProduct`, `offered`,
   `refreshProduct`) offer only organic items (an item already chosen stays visible with a red note when the reagent is used), switching the SKU moves the choice to an organic item, and Finalize asks "Finalize anyway?" if a used reagent
   is not organic (`organicConflicts`). `organic_conflicts(conn, run)` reads what the run actually drew (`run_reagent_commits`) and feeds the release review (red box) and the `submitted` audit event's detail. Pre-Processing's citric acid is not covered.
-- **Recall traceability: inventory lots** (tests in `tests/test_lot_traceability.py`). Every item in `consumables` (reagents, packaging, sample containers, labels, CIP agents) is received as a LOT:
+- **Recall traceability: inventory lots** (tests in `tests/test_lot_traceability.py`). Every item in `consumables` (reagents, packaging, CIP agents) is received as a LOT:
   `consumable_lots` (KelpWorks lot `<item #>-<YYYYMMDD>-<NN>`, the supplier, the SUPPLIER'S lot number (required), received / expiry date, quantity received and left, hold flag), created by
   `POST /api/consumables/<id>/receive` (`_receive_lot`; the Receive button) -- the plain `/adjust` (Adjust > "Used outside production") removes stock that left without a run and creates no lot; a physical count goes through `POST /consumables/<id>/count` (below). **Every use is assigned to lots inside
   `_consume`** (`_lots_allocate`: not-expired lots first by earliest expiry, no expiry last, expired lots after, never a lot on hold; what the lots cannot cover is simply untraced -- stock still never
@@ -698,7 +699,7 @@ for `main` so a red run blocks the merge.
   and when label settings are saved -- so the defaults at finalize are the un-numbered lot / `Lot-053`, and a user's label changes flow into every table (Analysis catalogue,
   Retention inventory, cart, requisition detail, requisition docx/xlsx). The lab REQUISITION always uses **ID Simplified** as its Sample ID (`{{sample.id}}` / the "Sample ID" column, cart and requisition detail; `{{sample.id_detailed}}`, `{{sample.id_simplified}}`,
   `{{sample.code}}`, `{{sample.container_qty}}`, `{{sample.volume_text}}` are also available per sample). The sample-list spreadsheet (`build_sample_sheet_xlsx`) CONSOLIDATES samples sharing a Sample ID
-  (same description + tests; `consolidate_sample_rows`) into one line with **Container Qty** and **Total sample volume** (`container_volume`: the sample container's `litres_each` as mL, else the amount in its
+  (same description + tests; `consolidate_sample_rows`) into one line with **Container Qty** and **Total sample volume** (`sample_container_volume`: what one holds on the sample-container list, KW-107, else the amount in its
   name such as "100 g"; summed per unit); the same ID on a different process point / tests stays separate lines and the preview warns (`requisition_id_conflicts`). The Word form rows stay one per sample.
   **Locked once on a requisition:** `refresh_sample_ids` skips any sample with a `requisition_id` (its IDs and label type never change again); the label window still saves/prints from the production log -- that only affects labels printed and samples not yet sent (a 🔒 count shows on the point's row, `idsLocked` in the sample API). (`short_id` is a retired column.)
 - **Sample labels** ("Print sample labels" next to "Print FG labels" on a finalized run card, and on in-progress cards; `openSampleLabels` / `printSampleLabels`, data from
@@ -759,7 +760,7 @@ for `main` so a red run blocks the merge.
   and a no-label product's lots start with `sku_assigned = 0` (shown "<product> (no SKU yet)"; its FG label is still printed -- the Label buttons, "Print all on-hand labels" and the run card's "Print FG labels" include it and the label's Product line says "(no SKU yet)" -- and prints with the SKU once assigned). The production run's SKU picker (`skuGroupedSelect`: new run, historical run, draft editor) groups the products as No SKU yet / Non-organic / Organic and a NEW run starts on Sugar Kelp Extract (`NEW_RUN_DEFAULT_SKU`). **Assigning** (`_assign_sku`,
   `POST /api/fg/:id/assign-sku {skuCode, qty?, note?, password}`) is a signed act (`_require_sku_signer`: a Production or Quality Manager, password re-entered; the admin role alone is not enough) on a RELEASED (`on_hand`) lot, to
   any active SKU that uses labels, a whole number of units: the whole lot is renamed in place (the lot number is on the IBCs and stays), part of a lot goes into ONE child row per assigned SKU (and release basis: `_move_units_to_child`; `parent_lot_id`, same run, number
-  `<parent>-1`, `-2` ... -- the SKU name is never part of the number; more units of the same SKU join the row, another SKU makes the next row; the same on the Assign SKU button and when a SKU is chosen in a shipment), the SKU + package's label item is deducted through `_consume` (stock never blocks), and a hash-chained `fg_lot_sku_assigned` event records who, from / to and the units. `create_shipment` assigns
+  `<parent>-1`, `-2` ... -- the SKU name is never part of the number; more units of the same SKU join the row, another SKU makes the next row; the same on the Assign SKU button and when a SKU is chosen in a shipment), no label stock moves (KW-107), and a hash-chained `fg_lot_sku_assigned` event records who, from / to and the units. `create_shipment` assigns
   what has no SKU yet in the same transaction: each line of an unassigned lot carries `skuCode` (two lines of one lot may ship as different SKUs), a missing SKU is 400, assigning needs the signer + `password`. The run keeps
   its own SKU (Yield & Usage, release and the CoA are unchanged); a moved (split) lot copies the SKU state (and ph) from its source.
 - **Finished-goods TDS and pH** (KW-31; tests in `tests/test_fg_actual_quality.py`): `fg_lots.tds` / `fg_lots.ph` are the run's ACTUAL final Packaging QC Check results (`packaging_tds_pct` / `packaging_qc_ph`), never the product target

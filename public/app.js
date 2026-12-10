@@ -421,7 +421,7 @@ async function pageDashboard(v) {
     fgRows.length ? table(['SKU', 'Pack', 'Units', 'Litres'], fgRows, [false, false, true, true]) : el('div', { class: 'empty' }, 'No finished goods yet — run a production batch.'));
   v.append(el('div', { class: 'grid2' }, left, right));
 
-  // Reagents & packaging: two groups (finished-good labels are not listed here), each sorted from the lowest on-hand quantity up
+  // Reagents & packaging: two groups, each sorted from the lowest on-hand quantity up
   const consRows = [];
   [['reagent', 'Reagents', 1], ['packaging', 'Packaging', 0]].forEach(([cat, title, dec]) => {
     const list = d.consumables.filter(c => c.category === cat).sort((a, b) => (a.onHand - b.onHand) || a.name.localeCompare(b.name));
@@ -3459,13 +3459,13 @@ function buildNotesSection(getRunId, editable) {
 
 const SAMPLE_TYPES = ['Slurry', 'Liquid', 'Solid'];
 const SAMPLE_DESCRIPTIONS = ['Microbial', 'Retention', 'Metals & Nutrients', 'Proximate Analysis', 'R&D', 'Other'];
-// Sample Point container options are the container consumables flagged
-// isSampleContainer (Inventory Items -> Packaging); picking one here
-// live-adjusts that container's on-hand stock (see update_sample_point).
+// KW-107: Sample Point container options are the admin-edited sample-container list (Admin > Sample containers): NOT inventory, nothing is
+// deducted. A row keeps the container text it was written with; a name no longer on the list (renamed or switched off) stays offered for that row.
 // KW-90: a record keeps the container name it was written with; a renamed container's old name shows as its current name in a picker (the stored text changes only if the person picks another value).
 function containerDisplay(name) { return ((State.ref && State.ref.containerAliases) || {})[name] || name; }
-function sampleContainerOptions() {
-  const names = (State.ref.containers || []).filter(c => c.isSampleContainer).map(c => c.name);
+function sampleContainerOptions(current) {
+  const names = (State.ref.sampleContainers || []).filter(c => c.active).map(c => c.name);
+  if (current && !names.includes(current)) names.push(current);
   return names.length ? names : [''];
 }
 // The Sample Point table itself: a repeatable list of samples (Type/
@@ -3565,7 +3565,7 @@ function buildSamplePointsSection(initial, getRunId, processingLot, getCollected
         qtyInp.value = String(q);
         patch(it.id, { qty: q });
       });
-      const containerSel = selectCell(sampleContainerOptions(), containerDisplay(it.container), () => patch(it.id, { container: containerSel.value }));
+      const containerSel = selectCell(sampleContainerOptions(it.container), it.container, () => patch(it.id, { container: containerSel.value }));
       const removeBtn = it.required ? el('span', { class: 'help', title: 'A required sample: it can be added to but not removed or reduced below ' + floor }, '🔒 required') : el('button', {
         type: 'button', class: 'icon-btn remove', title: 'Remove sample', onclick: async () => {
           if (!confirm('Remove this sample?')) return;
@@ -6296,6 +6296,47 @@ function editLossCause(c, after) {
     }, 'Save');
 }
 
+/* Admin (KW-107): the Sample Point containers offered in the production log. Not inventory: nothing is received, counted or deducted.
+   Never deleted (a run keeps the container text it was written with): a container is switched off instead. */
+async function drawAdminSampleContainers(v) {
+  const { containers } = await api('GET', '/sample-containers');
+  v.append(el('div', { class: 'page-head', style: 'margin-top:28px' }, el('h2', {}, 'Sample containers'),
+    el('div', { class: 'actions' }, el('button', { onclick: () => editSampleContainer(null, () => render()) }, '+ Add container'))));
+  v.append(el('div', { class: 'help', style: 'margin:-6px 0 8px' }, 'The containers offered for a Sample Point in the production log, and what one holds (used for the total sample volume on a lab requisition). '
+    + 'They are not inventory items: no stock is kept or deducted. A container is never deleted: switch it off and it is no longer offered, while runs that used it keep it. Every change is logged.'));
+  v.append(table(['Container', 'Holds', 'Order', 'Status', ''],
+    containers.map(c => [c.name, c.amount != null ? fmt(c.amount, c.amount % 1 ? 2 : 0) + ' ' + c.unit : '—', c.sortOrder,
+      c.active ? badge('on_hand', 'Active') : badge('disposed', 'Inactive'),
+      rowActions([['Edit', () => editSampleContainer(c, () => render())], ['History', () => sampleContainerLog(c)]])]),
+    [false, true, true, false, false]));
+}
+function editSampleContainer(c, after) {
+  const name = el('input', { value: c ? c.name : '', placeholder: 'e.g. 250 mL bottle' });
+  const amount = el('input', { type: 'number', min: '0', step: 'any', value: c && c.amount != null ? c.amount : '' });
+  const unit = selectFrom('', [['mL', 'mL'], ['g', 'g']]); unit.value = (c && c.unit) || 'mL';
+  const order = el('input', { type: 'number', step: '1', value: c ? c.sortOrder : '' });
+  const act = el('input', { type: 'checkbox' }); act.checked = c ? !!c.active : true;
+  const actRow = el('label', { class: 'perm-item' + (act.checked ? ' on' : '') }, act, el('span', { class: 'perm-text' }, el('b', {}, 'In use'), el('small', {}, 'Untick to stop offering this container for new samples. Runs that used it keep it.')));
+  act.addEventListener('change', () => actRow.classList.toggle('on', act.checked));
+  modal(c ? 'Edit sample container — ' + c.name : 'Add sample container', el('div', {}, field(reqLabel('Name'), name),
+    el('div', { class: 'form-row' }, field('One container holds', amount), field('Unit', unit)),
+    c ? field('Sort order (smaller first)', order) : null, c ? el('div', { class: 'perm-list' }, actRow) : null,
+    c ? el('div', { class: 'help' }, 'A new name is offered from now on; samples already recorded keep the name they were written with.') : null),
+    async () => {
+      if (!name.value.trim()) throw new Error('Name is required.');
+      const body = { name: name.value.trim(), amount: amount.value.trim() === '' ? null : Number(amount.value), unit: unit.value };
+      if (c) { body.active = act.checked; if (order.value !== '') body.sortOrder = Number(order.value); }
+      if (c) await api('PUT', '/sample-containers/' + c.id, body);
+      else await api('POST', '/sample-containers', body);
+      State.ref = await api('GET', '/refdata'); toast('Saved'); after();
+    }, 'Save');
+}
+async function sampleContainerLog(c) {
+  const { log } = await api('GET', '/sample-containers/' + c.id + '/log');
+  modal('History — ' + c.name, log.length ? table(['When', 'Who', 'What', 'From', 'To'], log.map(x => [fmtWhen(x.at), x.by || '—', x.field, x.old ?? '—', x.new ?? '—']))
+    : el('div', { class: 'empty' }, 'No changes recorded yet.'), async () => {}, 'Close', { noCancel: true });
+}
+
 /* ---------------- Finished goods ---------------- */
 async function pageFG(v) {
   v.append(el('div', { class: 'page-head' }, el('h2', {}, 'Finished Goods'),
@@ -6885,19 +6926,18 @@ async function openCipModal(ev, events) {
   }, ev ? 'Save changes' : 'Log CIP', { wide: true });
 }
 
-/* ---------------- Reagents, packaging & finished-good labels ---------------- */
+/* ---------------- Reagents & packaging ---------------- */
 // (Internally still "consumables" -- table, route, tab key -- only the
-// user-facing wording changed.) Three groups share the one inventory table:
-// reagents (neither a container nor a label), packaging (isContainer) and
-// finished-good labels (labelSku set -- one item per SKU + package type).
+// user-facing wording changed.) Two groups share the one inventory table:
+// reagents (not a container) and packaging (isContainer). KW-107: finished-good
+// labels and Sample Point vessels are no longer inventory items.
 async function pageConsumables(v) {
   const isAdmin = State.user.role === 'admin';
   v.append(el('div', { class: 'page-head' }, el('h2', {}, 'Inventory Items'),
     el('div', { class: 'actions' }, el('button', { class: 'secondary', onclick: () => openLotFinder() }, 'Find / trace a lot'))));
   v.append(el('div', { class: 'help', style: 'margin:-8px 0 10px' },
     'Item # = category + sequence, assigned automatically and never reused: ',
-    el('b', {}, 'RGT'), ' reagent · ', el('b', {}, 'CIP'), ' cleaning agent · ', el('b', {}, 'PKG'), ' packaging · ',
-    el('b', {}, 'SMP'), ' sample container · ', el('b', {}, 'LBL'), ' finished-good label (e.g. RGT-001).'));
+    el('b', {}, 'RGT'), ' reagent · ', el('b', {}, 'CIP'), ' cleaning agent · ', el('b', {}, 'PKG'), ' packaging (e.g. RGT-001).'));
   const r = await api('GET', '/consumables');
   const bulkBar = el('div', { class: 'bulkbar hidden' });
   const host = el('div', {});
@@ -6919,11 +6959,7 @@ async function pageConsumables(v) {
       items.forEach(c => allCb.checked ? selected.add(c.id) : selected.delete(c.id)); draw();
     } });
     allCb.checked = items.length > 0 && items.every(c => selected.has(c.id));
-    // opts.labelGroup ('sku' | 'package' | 'none'): finished-good labels, grouped under a heading per SKU or per package type
-    // (the grouped-by column is dropped from the rows); 'none' lists them flat with both columns.
-    const lg = opts.labelGroup;
-    const headers = [allCb, 'Item #'];
-    if (lg === 'sku') headers.push('Package'); else if (lg === 'package') headers.push('SKU'); else if (lg === 'none') headers.push('SKU', 'Package'); else headers.push('Item');
+    const headers = [allCb, 'Item #', 'Item'];
     const bools = headers.map(() => false);
     if (opts.showType) { headers.push('Type'); bools.push(false); }
     if (opts.showMaker) { headers.push('Manufacturer'); bools.push(false); }
@@ -6935,10 +6971,7 @@ async function pageConsumables(v) {
     const rowItems = [];                         // row index -> item (null for a group heading), for the row-click history
     const makeRow = c => {
       const row = [rowCheck(c, selected, updateBulk), c.itemNumber ? mono(c.itemNumber) : '—'];
-      if (lg === 'sku') row.push(c.labelPackage || c.name);
-      else if (lg === 'package') row.push(skuName(c.labelSku));
-      else if (lg === 'none') row.push(skuName(c.labelSku), c.labelPackage || '—');
-      else row.push(c.locked ? el('span', { title: 'Locked system item: it cannot be renamed or changed' }, '🔒 ', c.name) : c.name);
+      row.push(c.locked ? el('span', { title: 'Locked system item: it cannot be renamed or changed' }, '🔒 ', c.name) : c.name);
       if (opts.showType) row.push(el('span', {}, c.reagentType || '—', c.organic ? el('span', { class: 'badge in_stock', style: 'margin-left:6px' }, 'Organic') : null,
         c.isTypeDefault ? el('span', { class: 'badge pending_release', style: 'margin-left:6px', title: 'Preselected in the production log' }, 'Default') : null));
       if (opts.showMaker) row.push(c.manufacturer || '—');
@@ -6946,8 +6979,8 @@ async function pageConsumables(v) {
       if (opts.showSds) row.push((c.sds || []).length ? el('span', {}, ...c.sds.flatMap((x, k) => [k ? ', ' : null,
         el('a', { href: docDownloadUrl('sds', x.id), target: '_blank', rel: 'noopener', title: x.chemical + ' — ' + x.supplier, onclick: e => e.stopPropagation() }, 'SDS')])) : '—');
       if (opts.showVolume) row.push(c.litresEach != null ? fmt(c.litresEach, c.litresEach % 1 ? 2 : 0) : '—');
-      // Packaging items and labels are counted in whole units (totes,
-      // bottles, labels ...), so their on-hand quantity displays with no
+      // Packaging items are counted in whole units (totes, drums ...),
+      // so their on-hand quantity displays with no
       // decimals; reagents (kg of Citric Acid, etc.) keep their fractional display.
       const onHandText = fmt(c.onHand, opts.wholeUnits ? 0 : 1) + ' ' + c.unit;
       row.push(c.location || '—', c.lastCountedAt ? el('span', { title: 'Last counted ' + fmtWhen(c.lastCountedAt) + (c.lastCountedBy ? ' by ' + c.lastCountedBy : '') }, onHandText) : onHandText, fmt(c.reorderLevel, 1),
@@ -6957,32 +6990,14 @@ async function pageConsumables(v) {
           ['Dispose', () => disposeConsumables([c]), 'danger'], ['Edit', () => editC(c)]]));
       return row;
     };
-    let rows = [];
-    const cmpSku = (a, b) => skuName(a.labelSku).localeCompare(skuName(b.labelSku)) || (a.labelPackage || '').localeCompare(b.labelPackage || '');
-    if (lg === 'sku' || lg === 'package') {
-      const groups = new Map();
-      items.forEach(c => { const k = (lg === 'sku' ? c.labelSku : c.labelPackage) || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(c); });
-      const title = k => lg === 'sku' ? skuName(k) : (k || 'No package');
-      [...groups.entries()].sort((a, b) => title(a[0]).localeCompare(title(b[0]))).forEach(([k, list]) => {
-        list.sort(lg === 'sku' ? ((a, b) => (a.labelPackage || '').localeCompare(b.labelPackage || '')) : cmpSku);
-        const onHand = list.reduce((a, c) => a + (c.onHand || 0), 0), low = list.filter(c => c.low).length;
-        rows.push({ group: el('span', { class: 'group-title' }, el('b', {}, title(k)), el('span', { class: 'muted' },
-          '  ·  ' + list.length + ' label type' + (list.length === 1 ? '' : 's') + '  ·  ' + fmt(onHand, 0) + ' on hand' + (low ? '  ·  ' + low + ' low' : ''))) });
-        rowItems.push(null);
-        list.forEach(c => { rows.push(makeRow(c)); rowItems.push(c); });
-      });
-    } else if (lg === 'none') {
-      items.slice().sort(cmpSku).forEach(c => { rows.push(makeRow(c)); rowItems.push(c); });
-    } else {
-      items.forEach(c => { rows.push(makeRow(c)); rowItems.push(c); });
-    }
+    const rows = [];
+    items.forEach(c => { rows.push(makeRow(c)); rowItems.push(c); });
     return table(headers, rows, bools, opts.history ? (ri => { if (rowItems[ri]) showConsumableHistory(rowItems[ri]); }) : null);
   }
   function draw() {
     host.innerHTML = '';
-    const labels = r.consumables.filter(c => c.labelSku);
     const containers = r.consumables.filter(c => c.isContainer);
-    const reagents = r.consumables.filter(c => !c.isContainer && !c.labelSku);
+    const reagents = r.consumables.filter(c => !c.isContainer);
     host.append(el('div', { class: 'page-head' }, el('h2', {}, 'Reagents'),
       el('div', { class: 'actions' }, el('button', { onclick: addConsumable }, '+ Add reagent'))));
     host.append(itemsTable(reagents, { history: true, showType: true, showMaker: 'full', showSds: true }));
@@ -6993,24 +7008,10 @@ async function pageConsumables(v) {
         isAdmin ? el('button', { class: 'secondary', onclick: openContainerBulkImport }, '📤 Bulk import CSV') : null,
         isAdmin ? el('button', { onclick: addContainerType }, '+ Add container type') : null)));
     host.append(el('div', { class: 'help', style: 'margin-bottom:10px' },
-      'Every container Production uses -- Packaging table output units and Sample Point vessels alike -- with its own on-hand inventory. '
+      'Every container the Packaging table fills, and the empty-IBC pools, with its own on-hand inventory. Sample Point containers are not inventory: they are kept in Admin > Sample containers. '
       + (isAdmin ? 'Only an admin can bulk-upload counts or add a new container type; anyone can receive, adjust or edit an existing one.'
         : 'Ask an admin to bulk-upload counts or add a new container type.')));
     host.append(itemsTable(containers, { showVolume: true, wholeUnits: true, history: true, showMaker: 'short' }));
-    // Finished-good labels are the physical labels stuck on each finished
-    // package -- not the internal barcode labels printed from a row's Label button.
-    const grpSel = selectFrom('', [['sku', 'Group by SKU'], ['package', 'Group by package'], ['none', 'No grouping']], () => {
-      State.labelGroup = grpSel.value; try { localStorage.setItem('kelp.labelGroup', grpSel.value); } catch (e) { /* ignore */ } draw();
-    });
-    if (!State.labelGroup) { try { State.labelGroup = localStorage.getItem('kelp.labelGroup') || 'sku'; } catch (e) { State.labelGroup = 'sku'; } }
-    grpSel.value = State.labelGroup;
-    host.append(el('div', { class: 'page-head', style: 'margin-top:28px' }, el('h2', {}, 'Finished-good labels'),
-      el('div', { class: 'actions' }, grpSel,
-        isAdmin ? el('button', { onclick: addFgLabel }, '+ Add FG label') : null)));
-    host.append(el('div', { class: 'help', style: 'margin-bottom:10px' },
-      'One label item per product SKU + package type, with its own on-hand inventory. Saving a run’s Packaging section (or finalizing) deducts one label per container consumed '
-      + 'from the matching item. ' + (isAdmin ? '' : 'Ask an admin to add a new FG label.')));
-    host.append(itemsTable(labels, { labelGroup: State.labelGroup || 'sku', wholeUnits: true, history: true }));
     updateBulk();
   }
   draw();
@@ -7030,7 +7031,7 @@ async function uploadReceiptDocs(rid, files0, kind) {
 // Adjust: one button for everything that changes stock outside a delivery or a production run. COUNT sets the stock to what is on the shelf (the difference is logged with who, when and why;
 // a shortage comes out of the earliest-expiry lot); USED records stock that left without being counted (a spill, lab or R&D use, a discard).
 function adjustStock(c) {
-  const whole = c.isContainer || !!c.labelSku;
+  const whole = c.isContainer;
   const modeSel = selectFrom('', [['count', 'Count: set the stock to what is on the shelf'], ['used', 'Used outside production, lost or discarded']]);
   const hold = el('div', {});
   const packSel = c.packs && c.packs.length ? selectFrom('', [['', '— none, type the total —'], ...c.packs.map(p => [String(p.id), p.name + ' (' + fmt(p.qtyPerPack, 2) + ' ' + c.unit + ')'])]) : null;
@@ -7768,9 +7769,7 @@ function editC(c) {
   const litresInp = c.isContainer
     ? el('input', { type: 'number', min: '0', step: 'any', value: c.litresEach ?? '', placeholder: 'blank if not an FG package' })
     : null;
-  const sampleCb = c.isContainer ? el('input', { type: 'checkbox' }) : null;
-  if (sampleCb) sampleCb.checked = !!c.isSampleContainer;
-  const isPlainReagent = !c.isContainer && !c.labelSku;
+  const isPlainReagent = !c.isContainer;
   const typeSel = isPlainReagent ? selectFrom('', [['', '— none —'], ...REAGENT_TYPES.map(t => [t, t])]) : null;
   if (typeSel) typeSel.value = c.reagentType || '';
   const organicCb = isPlainReagent ? el('input', { type: 'checkbox' }) : null;          // KW-46
@@ -7781,23 +7780,22 @@ function editC(c) {
   const formSel = isPlainReagent ? itemChoices(ITEM_FORMS, 'Select form(s)…', 'Other form or concentration', null, c.form || '') : null;
   // KW-89: only an administrator renames an item (reagents and CIP agents for now); the Used IBC pool is locked; a reagent type has one default item, chosen by item number.
   const isAdminUser = State.user.role === 'admin';
-  const canRename = isAdminUser && !c.labelSku && !c.locked;                     // KW-90: containers too; a label follows its container
+  const canRename = isAdminUser && !c.locked;                     // KW-90: containers too
   const ibcCb = c.isContainer ? el('input', { type: 'checkbox' }) : null;           // KW-90: "Counts as an IBC" decides the run's New IBCs filled
   if (ibcCb) { ibcCb.checked = !!c.isIbc; ibcCb.disabled = !isAdminUser || !!c.locked; }
   const nameInp = canRename ? el('input', { value: c.name }) : null, renameReason = canRename ? el('input', { placeholder: 'required when you change the name' }) : null;
   const prevNames = (c.previousNames || []).length ? el('div', { class: 'help' }, 'Previously called: ' + c.previousNames.join('; ') + '. An old name cannot be given to another item.') : null;
   const defaultCb = isAdminUser && isPlainReagent && c.reagentType ? el('input', { type: 'checkbox' }) : null;
   if (defaultCb) { defaultCb.checked = !!c.isTypeDefault; defaultCb.disabled = !!c.isTypeDefault; }
-  if (c.locked) { if (litresInp) litresInp.disabled = true; if (sampleCb) sampleCb.disabled = true; }
+  if (c.locked && litresInp) litresInp.disabled = true;
   const reasonInp = el('input', { placeholder: 'required to change a value that is already filled in' });
   const identityHelp = isPlainReagent && c.lotCount ? el('div', { class: 'help', style: 'color:var(--danger)' },
     'This item has been received (' + c.lotCount + ' lot' + (c.lotCount === 1 ? '' : 's') + '). Changing its manufacturer, chemical, grade or form rewrites what past receipts and runs refer to: if the product is different, add a NEW item instead. A change needs a reason and is logged. Filling in a blank needs none.') : null;
   const body = el('div', {},
     c.locked ? el('div', { class: 'card', style: 'margin:0 0 10px;padding:10px' }, el('b', {}, '🔒 Locked system item. '), 'The program relies on this item (emptied totes return to it), so it cannot be renamed or changed by anyone. Stock can still be counted, received and written off.') : null,
     nameInp ? el('div', {}, field('Name', nameInp), field('Reason for renaming', renameReason), prevNames,
-      c.isContainer ? el('div', { class: 'help' }, 'Records already written keep the name they were written with; the new name is used from now on. Its finished-good labels are renamed with it.') : null)
+      c.isContainer ? el('div', { class: 'help' }, 'Records already written keep the name they were written with; the new name is used from now on.') : null)
       : (isAdminUser || !prevNames ? null : prevNames),
-    c.labelSku ? el('div', { class: 'help', style: 'margin:0 0 8px' }, 'A finished-good label follows its container: to rename it, rename the container (package type) ' + (c.labelPackage || '') + '.') : null,
     field('Item #', el('input', { id: 'c_itemno', value: c.itemNumber ?? '', placeholder: 'Auto-assigned (e.g. RGT-008) — leave blank' })),
     typeSel ? field('Reagent type (items of one type are offered together in the production log)', typeSel) : null,
     isPlainReagent ? el('div', { class: 'form-row' }, field('Chemical', chemInp), field('Manufacturer', makerInp)) : field('Manufacturer', makerInp),
@@ -7812,7 +7810,7 @@ function editC(c) {
     field('Warehouse location', editableSelect(locs, 'c_loc')),
     c.isContainer ? el('div', { class: 'form-row' },
       field('Volume (L, blank if not an FG package)', litresInp),
-      el('div', { class: 'check-group' }, checkLine(sampleCb, 'Used for Sample Point'),
+      el('div', { class: 'check-group' },
         checkLine(ibcCb, 'Counts as an IBC', 'Counted in the run’s “New IBCs filled”. Only an administrator changes it; the change is logged.'))) : null);
   body.querySelector('#c_loc').value = c.location || '';
   body.append(supplierEditor(c));
@@ -7821,7 +7819,6 @@ function editC(c) {
       itemNumber: body.querySelector('#c_itemno').value };
     if (c.isContainer) {
       payload.litresEach = litresInp.value.trim() === '' ? null : +litresInp.value;
-      payload.isSampleContainer = sampleCb.checked;
       if (isAdminUser) payload.isIbc = ibcCb.checked;
     }
     if (typeSel) payload.reagentType = typeSel.value || null;
@@ -7857,7 +7854,7 @@ function consumableHistoryTable(log) {
 async function showConsumableHistory(c) {
   const data = await api('GET', '/consumables/' + c.id + '/history');
   const body = el('div', {},
-    el('div', { class: 'summary-line' }, sl('Item', c.name), sl('On hand', fmt(c.onHand, (c.isContainer || c.labelSku) ? 0 : 1) + ' ' + c.unit)),
+    el('div', { class: 'summary-line' }, sl('Item', c.name), sl('On hand', fmt(c.onHand, c.isContainer ? 0 : 1) + ' ' + c.unit)),
     consumableHistoryTable(data.history));
   modal('Transaction history — ' + c.name, body, async () => {}, 'Close', { noCancel: true });
 }
@@ -7935,13 +7932,12 @@ function addConsumable() {
     toast('Added'); render();
   }, 'Add');
 }
-// Admin-only: introduces a brand-new container type (Packaging output unit
-// and/or Sample Point vessel) -- editing/receiving/using an existing one is
+// Admin-only: introduces a brand-new container type (Packaging output unit)
+// -- editing/receiving/using an existing one is
 // open to everyone via editC / receiveStock / adjustStock below.
 function addContainerType() {
   const locs = State.ref.locations.map(l => [l, l]);
   const litresInp = el('input', { type: 'number', min: '0', step: 'any', placeholder: 'e.g. 1000 for IBC -- blank if not an FG package' });
-  const sampleCb = el('input', { type: 'checkbox' });
   const ibcCb = el('input', { type: 'checkbox' });
   const body = el('div', {},
     el('div', { class: 'form-row' }, field('Name', el('input', { id: 'n_name', placeholder: 'e.g. 4 L' })),
@@ -7952,7 +7948,7 @@ function addContainerType() {
     el('div', { class: 'form-row' }, field('Cost per unit', el('input', { type: 'number', id: 'n_cost', step: '0.01' })),
       field('Warehouse location', editableSelect(locs, 'n_loc'))),
     el('div', { class: 'form-row' }, field('Volume (L, blank if not an FG package)', litresInp),
-      el('div', { class: 'check-group' }, checkLine(sampleCb, 'Used for Sample Point'), checkLine(ibcCb, 'Counts as an IBC', 'Counted in a run’s “New IBCs filled” (needs a volume).'))),
+      el('div', { class: 'check-group' }, checkLine(ibcCb, 'Counts as an IBC', 'Counted in a run’s “New IBCs filled” (needs a volume).'))),
     el('div', { class: 'form-row' }, field('Manufacturer (optional)', el('input', { id: 'n_maker', placeholder: 'the maker, not the seller' })), field('Manufacturer product code (optional)', el('input', { id: 'n_mcode' }))));
   modal('Add container type', body, async () => {
     await api('POST', '/consumables', {
@@ -7960,38 +7956,11 @@ function addContainerType() {
       onHand: +body.querySelector('#n_oh').value, reorderLevel: +body.querySelector('#n_re').value,
       costPerUnit: body.querySelector('#n_cost').value || null, location: body.querySelector('#n_loc').value,
       isContainer: true, litresEach: litresInp.value.trim() === '' ? null : +litresInp.value,
-      isSampleContainer: sampleCb.checked, isIbc: ibcCb.checked, itemNumber: body.querySelector('#n_itemno').value,
+      isIbc: ibcCb.checked, itemNumber: body.querySelector('#n_itemno').value,
       manufacturer: body.querySelector('#n_maker').value, manufacturerCode: body.querySelector('#n_mcode').value
     });
     State.ref = await api('GET', '/refdata');
     toast('Container type added'); render();
-  }, 'Add');
-}
-// Admin-only: a finished-good label item, mapped to one product SKU + one
-// package type (a packaging container with a volume). Named automatically
-// ("FG Label - <SKU> - <package>"); deducted 1 per container consumed when a run's Packaging is saved
-// or finalized. Unrelated to the internal barcode labels printed from a row's Label button.
-function addFgLabel() {
-  const locs = State.ref.locations.map(l => [l, l]);
-  const skuSel = selectFrom('', (State.ref.skus || []).filter(s => s.active && s.usesLabels !== false).map(s => [s.code, s.name]));
-  const pkgSel = selectFrom('', (State.ref.containers || []).filter(c => c.litresEach != null).map(c => [c.name, c.name]));
-  const body = el('div', {},
-    el('div', { class: 'form-row' }, field('Product SKU', skuSel), field('Package type', pkgSel)),
-    field('Item #', el('input', { id: 'n_itemno', placeholder: 'Auto-assigned (e.g. RGT-008) — leave blank' })),
-    el('div', { class: 'form-row' }, field('On hand', el('input', { type: 'number', id: 'n_oh', value: '0' })),
-      field('Reorder level', el('input', { type: 'number', id: 'n_re', value: '0' }))),
-    el('div', { class: 'form-row' }, field('Cost per unit', el('input', { type: 'number', id: 'n_cost', step: '0.01' })),
-      field('Warehouse location', editableSelect(locs, 'n_loc'))),
-    el('div', { class: 'help' }, 'One label item per SKU + package type. Counted in labels (ea).'));
-  modal('Add finished-good label', body, async () => {
-    await api('POST', '/consumables', {
-      labelSku: skuSel.value, labelPackage: pkgSel.value,
-      onHand: +body.querySelector('#n_oh').value, reorderLevel: +body.querySelector('#n_re').value,
-      costPerUnit: body.querySelector('#n_cost').value || null, location: body.querySelector('#n_loc').value,
-      itemNumber: body.querySelector('#n_itemno').value
-    });
-    State.ref = await api('GET', '/refdata');
-    toast('FG label added'); render();
   }, 'Add');
 }
 // Admin-only bulk stock-count import (e.g. after a physical stocktake) --
@@ -8251,11 +8220,11 @@ function exportReportCsv(d) {
 // input kg) and what each run consumed, grouped by any ticked combination of product / species / farm / ... --
 // the observation layer a BOM is later promoted from. Excluded runs never
 // count toward the stats (Edit run -> "Exclude from yield & usage analysis").
-const YU_CATEGORIES = { reagent: 'Reagent', packaging: 'Packaging', sample: 'Sample container', label: 'FG label' };
-// Usage is grouped Reagents / Packaging (incl. sample containers) / Finished-goods labels.
+const YU_CATEGORIES = { reagent: 'Reagent', packaging: 'Packaging' };
+// Usage is grouped Reagents / Packaging (KW-107: sample containers and finished-good labels are not tracked).
 // Reagents show median / min / max (per the chosen basis) and totals rounded to 0.1;
-// packaging and labels are plain whole-unit totals (nearest 1) with no statistics.
-const yuUsageGroup = u => u.category === 'sample' ? 'packaging' : u.category;
+// packaging is a plain whole-unit total (nearest 1) with no statistics.
+const yuUsageGroup = u => u.category;
 function yuUsageSections(g, basis, stat) {
   const out = [];
   const items = k => g.usage.filter(u => yuUsageGroup(u) === k);
@@ -8264,7 +8233,7 @@ function yuUsageSections(g, basis, stat) {
     table(['Item', 'Unit', 'Used in', 'Median', 'Min', 'Max', 'Total'],
       reag.map(u => [u.item, u.unit, u.usedIn + ' of ' + u.ofRuns + ' runs', ...stat(u[basis], 1), fmt(u.total, 1)]),
       [false, false, false, true, true, true, true]));
-  [['packaging', 'Packaging — total used'], ['label', 'Finished goods labels — total used']].forEach(([k, title]) => {
+  [['packaging', 'Packaging — total used']].forEach(([k, title]) => {
     const rows = items(k);
     if (rows.length) out.push(el('div', { class: 'qc-check-section-title' }, title),
       table(['Item', 'Unit', 'Used in', 'Total'],
@@ -8403,7 +8372,7 @@ function exportYieldCsv(d) {
     add(g.title, u.item, u.unit, u.usedIn, u.ofRuns, r1(u.total),
       r1(o.median), r1(o.min), r1(o.max), r1(p.median), r1(p.min), r1(p.max), r1(h.median), r1(h.min), r1(h.max));
   }));
-  [['packaging', 'PACKAGING (total count used)'], ['label', 'FINISHED GOODS LABELS (total count used)']].forEach(([k, title]) => {
+  [['packaging', 'PACKAGING (total count used)']].forEach(([k, title]) => {
     add('');
     add(title);
     add('Group', 'Item', 'Unit', 'Used in', 'Of runs', 'Total');
@@ -8692,7 +8661,7 @@ const CALCULATIONS = [
   },
   {
     title: 'Usage per 1,000 L / 1,000 kg (Yield & Usage)',
-    formula: 'Usage = net units consumed on the run’s ledger lines (reagents, packaging, sample containers, FG labels; refunds and edits netted)   ·   per 1,000 L = usage / output (L) × 1000   ·   per 1,000 kg = usage / input (kg) × 1000',
+    formula: 'Usage = net units consumed on the run’s ledger lines (reagents and packaging; refunds and edits netted)   ·   per 1,000 L = usage / output (L) × 1000   ·   per 1,000 kg = usage / input (kg) × 1000',
     description: 'Statistics are over the runs that used the item; "used in a of b runs" counts b as the group’s runs that have any usage data (runs finalized before reagent deduction have none and are left out rather than counted as zero). The report groups items as Reagents (median / min / max, rounded to 0.1), Packaging and Finished goods labels (total count only, rounded to the nearest 1).',
     location: 'Yield & Usage tab',
     settings: ['yield_report_min_runs'],
@@ -8723,13 +8692,6 @@ const CALCULATIONS = [
     formula: 'Stock change per CIP agent = − Σ qty (L) on the entry’s chemical lines; edits adjust by the difference, deleting an entry refunds',
     description: 'Saving, editing or deleting a CIP Log entry adjusts the CIP Acid / Caustic / Sanitizer stock in Inventory Items, as one ledger line per agent referencing the CIP entry. A shortage never blocks logging a cleaning; it just drives stock below zero and the save says to receive stock.',
     location: 'CIP Log → Log CIP / Edit',
-    settings: [],
-  },
-  {
-    title: 'Finished-good label usage (inventory deduction)',
-    formula: 'Labels consumed = Σ Packaging entry qty per container, for the label item mapped to (run SKU, container)',
-    description: 'Whenever the Packaging section’s container usage is committed (its Save button, or finalize), one finished-good label is consumed for every container, from the label item mapped to the run’s product SKU and that container (Inventory Items → Finished-good labels; each SKU has one for the 1,000 L IBC and one for the 55 gal drum). Only the net change since the last save is applied, so editing quantities or discarding a draft adjusts or refunds the labels. No matching label item means nothing is deducted; a shortage never blocks.',
-    location: 'Production → Packaging section (Save / finalize)',
     settings: [],
   },
   {
@@ -10100,7 +10062,7 @@ async function openPreprocBatch(id, section) {
     () => put({ measuredPh: preNumOf(phInp), targetPh: preNumOf(tphInp), citricKg: preNumOf(citricInp), citricItemId: reagentWatch.itemId('Citric Acid') }));
 
   /* 5. Pack-out into IBCs */
-  const containers = (await api('GET', '/consumables')).consumables.filter(c => c.isContainer && !c.isSampleContainer);
+  const containers = (await api('GET', '/consumables')).consumables.filter(c => c.isContainer);
   const locSel = el('select', {}, el('option', { value: '' }, 'Select…'), ...(State.ref.locations || []).map(l => el('option', { value: l }, l)));
   locSel.value = B.location || '';
   const packRows = el('tbody', {}), packTotals = el('div', {});
@@ -10527,6 +10489,7 @@ async function pageAdmin(v) {
   await drawAdminCoaSpecs(v);
   await drawAdminDestinations(v);
   await drawAdminLossCauses(v);
+  await drawAdminSampleContainers(v);
   await drawAdminGradeRules(v);
 }
 // KW-100: where product is sold, and whether heavy-metals results are needed before it ships there. A customer points at one (Customers > Edit); product that is only
@@ -11168,7 +11131,7 @@ function sdsItemChecklist(items, selected) {
     el('div', { class: 'perm-list', style: 'max-height:240px;overflow:auto' }, ...boxes.map(b => b.row))), get: () => boxes.filter(b => b.cb.checked).map(b => b.id) };
 }
 async function sdsLinkableItems() {
-  return (await api('GET', '/consumables')).consumables.filter(c => !c.isContainer && !c.labelSku);
+  return (await api('GET', '/consumables')).consumables.filter(c => !c.isContainer);
 }
 
 async function reviewLibraryItem(i) {

@@ -12,8 +12,8 @@ from harness import ROOT, Server
 
 _n = [0]
 EXPECTED_KEYS = {"citric_acid": "Citric Acid", "potassium_sorbate": "Potassium Sorbate", "sodium_benzoate": "Sodium Benzoate", "cip_acid": "CIP Acid", "cip_caustic": "CIP Caustic",
-                 "cip_sanitizer": "CIP Sanitizer", "ibc_new": "New 1,000 L IBC Tote", "ibc_used": "Used 1,000 L IBC Tote", "drum_55": "55 gallon drum",
-                 "sample_falcon_50ml": "50 mL falcon tube", "sample_bag_100g": "100 g sample bag", "sample_bottle_1l": "1 L bottle", "sample_bottle_2l": "2 L bottle"}
+                 "cip_sanitizer": "CIP Sanitizer", "ibc_new": "New 1,000 L IBC Tote", "ibc_used": "Used 1,000 L IBC Tote", "drum_55": "55 gallon drum"}
+# KW-107: the four Sample Point vessels are no longer inventory items; their keys live on the sample_containers list
 
 
 @pytest.fixture(scope="module")
@@ -106,8 +106,6 @@ def test_names_stay_unique_also_against_old_names_and_a_label_cannot_be_renamed_
     assert a.post("/api/consumables", {"name": c1["name"], "unit": "kg", "manufacturer": "M", "grade": "G"}).status == 409
     assert rename(a, item(a, name=first), c1["name"]).status == 200                                                # an item may take its own old name back
     assert rename(a, item(a, name=c1["name"]), first).status == 200
-    label = [c for c in a.get("/api/consumables").json["consumables"] if c["labelSku"]][0]               # a container can be renamed since KW-90 (tests/test_container_rename.py); a label follows its container
-    assert rename(a, label, "Label on its own").status == 400
 
 
 def test_a_renamed_item_is_still_found_by_its_old_name(srv, people):
@@ -131,7 +129,6 @@ def test_the_used_ibc_pool_cannot_be_renamed_or_changed_by_anyone_but_stock_stil
     assert pool["locked"] is True
     assert rename(a, pool, "Used totes").status == 409 and rename(people["plain"], pool, "Used totes").status in (403, 409)
     assert a.put("/api/consumables/%d" % pool["id"], {"litresEach": 1000}).status == 409
-    assert a.put("/api/consumables/%d" % pool["id"], {"isSampleContainer": True}).status == 409
     assert a.put("/api/consumables/%d" % pool["id"], {"reorderLevel": 4, "location": ""}).status == 200            # the ordinary fields still work
     assert item(a, key="ibc_used")["name"] == "Used 1,000 L IBC Tote" and item(a, key="ibc_used")["reorderLevel"] == 4
     assert a.post("/api/consumables/%d/adjust" % pool["id"], {"delta": 5, "reason": "count"}).ok

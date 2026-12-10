@@ -12,6 +12,8 @@ import pytest
 from factories import feedstock_detail, finished_run, harvest_totes, lots_of, sql
 from harness import ADMIN_PASSWORD, Server
 
+pytestmark = pytest.mark.slow    # KW-70: skipped by the quick tier (-m "not slow"); CI runs it
+
 FOUND = "2026-05-02"
 OCCURRED = "2026-05-01"
 

@@ -1,6 +1,6 @@
-"""KW-90 (phase 2): containers, finished-good labels and the New IBC tote can be renamed (administrator only, with a reason). Records already written keep the name they were written with and an old name
-resolves to the item (the alias); the labels of a container follow its name; a package counts as an IBC from a flag, not from its name; the start-up steps and the Sample Point defaults find the standard
-items by key, so a rename sticks."""
+"""KW-90 (phase 2): containers and the New IBC tote can be renamed (administrator only, with a reason). Records already written keep the name they were written with and an old name
+resolves to the item (the alias); a package counts as an IBC from a flag, not from its name; the start-up steps and the Sample Point defaults find the standard items by key, so a rename sticks.
+KW-107: finished-good labels are no longer inventory items (nothing follows a container any more) and the Sample Point vessels are the admin list `sample_containers`."""
 import datetime
 import os
 import sqlite3
@@ -50,20 +50,6 @@ def rename(client, c, new, reason="New supplier's product name"):
 
 def on_hand(srv, cid):
     return sql(srv, "SELECT on_hand FROM consumables WHERE id=?", (cid,))[0][0]
-
-
-def sku_name(admin, code="KELPIVEX"):
-    return [s["name"] for s in admin.get("/api/refdata").json["skus"] if s["code"] == code][0]
-
-
-def label_for(admin, pkg, code="KELPIVEX", **over):
-    r = admin.post("/api/consumables", dict({"labelSku": code, "labelPackage": pkg, "onHand": 50}, **over))
-    assert r.ok, r.text
-    return sql_label(admin, pkg, code)
-
-
-def sql_label(admin, pkg, code="KELPIVEX"):
-    return [c for c in admin.get("/api/consumables").json["consumables"] if c["labelSku"] == code and c["labelPackage"] == pkg][0]
 
 
 def finalize_draft(admin, rid, ids):
@@ -122,56 +108,10 @@ def test_the_used_ibc_pool_stays_locked_and_its_flag_cannot_be_changed(srv, peop
     assert item(a, key="ibc_new")["isIbc"] is True and pool["isIbc"] is False
 
 
-# ---- finished-good labels follow their container ----
-def test_labels_are_renamed_with_their_container_and_cannot_be_renamed_alone(srv, people):
-    a = people["admin"]
-    c = container(a)
-    lab = label_for(a, c["name"])
-    sku = sku_name(a)
-    assert lab["name"] == "FG Label - %s - %s" % (sku, c["name"])
-    assert rename(a, lab, uniq("Label on its own")).status == 400
-    new = uniq("Pail, new name")
-    assert rename(a, c, new, "Supplier changed").status == 200
-    after = item(a, cid=lab["id"])
-    assert (after["name"], after["labelPackage"], after["itemNumber"]) == ("FG Label - %s - %s" % (sku, new), new, lab["itemNumber"])
-    assert after["previousNames"] == [lab["name"]]
-    h = sql(srv, "SELECT old_name, new_name, reason FROM consumable_name_history WHERE consumable_id=?", (lab["id"],))
-    assert h[0][0] == lab["name"] and h[0][2].startswith("Follows container") and "Supplier changed" in h[0][2]
-    log = sql(srv, "SELECT field, old_value, new_value FROM config_log WHERE area='inventory_item' AND key=? ORDER BY id", (after["name"],))
-    assert ("Name", lab["name"], after["name"]) in log and ("Package", c["name"], new) in log
-    assert a.post("/api/consumables", {"labelSku": "KELPIVEX", "labelPackage": c["name"]}).status == 400      # the old name is not a package type any more
-    assert sql_label(a, new)["id"] == lab["id"]
-
-
-def test_a_label_with_a_hand_typed_name_keeps_it_and_only_its_package_follows(srv, people):
-    a = people["admin"]
-    c = container(a)
-    custom = uniq("Special pail label")
-    lab = label_for(a, c["name"], name=custom)
-    assert lab["name"] == custom
-    new = uniq("Pail, other name")
-    assert rename(a, c, new).status == 200
-    after = item(a, cid=lab["id"])
-    assert (after["name"], after["labelPackage"]) == (custom, new)
-
-
-def test_a_label_name_that_is_already_taken_refuses_the_rename_and_changes_nothing(srv, people):
-    a = people["admin"]
-    c = container(a)
-    lab = label_for(a, c["name"])
-    new = uniq("Pail, clash")
-    taken = "FG Label - %s - %s" % (sku_name(a), new)
-    assert a.post("/api/consumables", {"name": taken, "unit": "kg", "manufacturer": "M", "grade": "G"}).ok
-    r = rename(a, c, new)
-    assert r.status == 409 and taken in r.text
-    assert item(a, cid=c["id"])["name"] == c["name"] and item(a, cid=lab["id"])["name"] == lab["name"]
-
-
 # ---- a record keeps the name it was written with; an old name resolves to the item ----
 def test_a_draft_written_before_the_rename_finalizes_under_the_new_name_and_deducts_from_the_same_item(srv, people):
     a = people["admin"]
     c = container(a, litres=20, on_hand=100)
-    lab = label_for(a, c["name"])
     ids = harvest_totes(a, n=1)
     rid, _ = finalize_run(a, ids, pack=((c["name"], 3),), finalize=False)
     new = uniq("Pail, renamed mid-draft")
@@ -182,7 +122,7 @@ def test_a_draft_written_before_the_rename_finalizes_under_the_new_name_and_dedu
     assert sql(srv, "SELECT fg_lot_number, package_size, qty, litres_each FROM fg_lots WHERE run_id=?", (rid,)) == [("%s-%s" % (lot, new), new, 3, 20)]
     assert sql(srv, "SELECT output_litres, ibc_used FROM production_runs WHERE id=?", (rid,))[0] == (60, 0)
     assert sql(srv, "SELECT container_unit FROM run_packaging_entries WHERE run_id=?", (rid,)) == [(c["name"],)]          # the log keeps the text it was written with
-    assert on_hand(srv, c["id"]) == 97 and on_hand(srv, lab["id"]) == 47
+    assert on_hand(srv, c["id"]) == 97
     assert run_issues(a, rid) == []
 
 
@@ -266,19 +206,13 @@ def test_the_new_ibc_tote_can_be_renamed_and_runs_use_the_new_name():
         a = s.admin_client()
         ibc = item(a, key="ibc_new")
         old, new = ibc["name"], "Tote, 1,000 L, new - Acme"
-        labels_before = [c for c in a.get("/api/consumables").json["consumables"] if c["labelPackage"] == old]
-        assert labels_before
         assert rename(a, ibc, new, "Changed IBC supplier").status == 200
-        labels = [c for c in a.get("/api/consumables").json["consumables"] if c["labelPackage"] == new]
-        assert sorted(l["id"] for l in labels) == sorted(l["id"] for l in labels_before)
-        assert all(l["name"].endswith(" - " + new) for l in labels)
-        kel = [l for l in labels if l["labelSku"] == "KELPIVEX"][0]
-        b_ibc, b_lab, b_used = on_hand(s, ibc["id"]), on_hand(s, kel["id"]), sql(s, "SELECT on_hand FROM consumables WHERE system_key='ibc_used'")[0][0]
+        b_ibc, b_used = on_hand(s, ibc["id"]), sql(s, "SELECT on_hand FROM consumables WHERE system_key='ibc_used'")[0][0]
         rid = finished_run(a, pack=((new, 2),))
         lot = sql(s, "SELECT processing_lot FROM production_runs WHERE id=?", (rid,))[0][0]
         assert sql(s, "SELECT fg_lot_number, qty FROM fg_lots WHERE run_id=?", (rid,)) == [("%s-%s" % (lot, new), 2)]
         assert sql(s, "SELECT ibc_used, output_litres FROM production_runs WHERE id=?", (rid,))[0] == (2, 2000)
-        assert (on_hand(s, ibc["id"]), on_hand(s, kel["id"])) == (b_ibc - 2, b_lab - 2)
+        assert on_hand(s, ibc["id"]) == b_ibc - 2
         assert sql(s, "SELECT on_hand FROM consumables WHERE system_key='ibc_used'")[0][0] == b_used + 1
         rid2 = finished_run(a, pack=((old, 1),))                                                           # a row typed with the old name (an older draft) still works
         lot2 = sql(s, "SELECT processing_lot FROM production_runs WHERE id=?", (rid2,))[0][0]
@@ -306,11 +240,16 @@ def test_pre_processing_pack_out_written_under_the_old_name_is_deducted_from_the
         assert [i for i in a.get("/api/integrity").json["issues"] if i["area"] == "Pre-processing stock"] == []
 
 
+def sample_container(client, key):
+    return [c for c in client.get("/api/sample-containers").json["containers"] if c["key"] == key][0]
+
+
 def test_sample_point_defaults_and_new_runs_follow_a_renamed_sample_vessel():
     with Server() as s:
         a = s.admin_client()
-        falcon, bag = item(a, key="sample_falcon_50ml"), item(a, key="sample_bag_100g")
-        assert rename(a, falcon, "Falcon tube, 50 mL - Corning").status == 200 and rename(a, bag, "Sample bag, 100 g - Whirl-Pak").status == 200
+        falcon, bag = sample_container(a, "sample_falcon_50ml"), sample_container(a, "sample_bag_100g")               # KW-107: renamed on the Admin list, found by key
+        assert a.put("/api/sample-containers/%d" % falcon["id"], {"name": "Falcon tube, 50 mL - Corning"}).status == 200
+        assert a.put("/api/sample-containers/%d" % bag["id"], {"name": "Sample bag, 100 g - Whirl-Pak"}).status == 200
         ids = harvest_totes(a, n=1)
         rid, _ = finalize_run(a, ids, finalize=False)
         pts = a.get("/api/production/%d/sample-points" % rid).json["samplePoints"]
@@ -327,16 +266,17 @@ def test_sample_point_defaults_and_new_runs_follow_a_renamed_sample_vessel():
 def test_a_start_after_renaming_the_standard_containers_creates_no_second_copy():
     with Server() as s:
         a = s.admin_client()
-        for key, new in (("ibc_new", "Tote new, other maker"), ("drum_55", "Drum, 208 L, other maker"), ("sample_falcon_50ml", "Falcon 50 mL, other maker"),
-                         ("sample_bag_100g", "Bag 100 g, other maker"), ("sample_bottle_1l", "Bottle 1 L, other maker")):
+        for key, new in (("ibc_new", "Tote new, other maker"), ("drum_55", "Drum, 208 L, other maker")):
             assert rename(a, item(a, key=key), new).status == 200
+        falcon = sample_container(a, "sample_falcon_50ml")
+        assert a.put("/api/sample-containers/%d" % falcon["id"], {"name": "Falcon 50 mL, other maker"}).status == 200
         count = sql(s, "SELECT COUNT(*) FROM consumables")[0][0]
-        labels = sql(s, "SELECT name, label_package FROM consumables WHERE label_sku_code IS NOT NULL ORDER BY id")
+        vessels = sql(s, "SELECT key, name FROM sample_containers ORDER BY id")
         s.restart()
         assert sql(s, "SELECT COUNT(*) FROM consumables")[0][0] == count
-        assert sql(s, "SELECT COUNT(*) FROM consumables WHERE name IN ('New 1,000 L IBC Tote','55 gallon drum','50 mL falcon tube','100 g sample bag','1 L bottle')")[0][0] == 0
-        assert sql(s, "SELECT name, label_package FROM consumables WHERE label_sku_code IS NOT NULL ORDER BY id") == labels
-        assert all(pkg in ("Tote new, other maker", "Drum, 208 L, other maker") for _n_, pkg in labels)
+        assert sql(s, "SELECT COUNT(*) FROM consumables WHERE name IN ('New 1,000 L IBC Tote','55 gallon drum')")[0][0] == 0
+        assert sql(s, "SELECT key, name FROM sample_containers ORDER BY id") == vessels                                 # no second falcon tube
+        assert sql(s, "SELECT COUNT(*) FROM consumables WHERE label_sku_code IS NOT NULL")[0][0] == 0
 
 
 def test_the_ibc_flag_is_filled_once_from_the_old_name_rule_in_an_older_database():

@@ -115,6 +115,42 @@ KEYS = {"users": "email", "species": "code", "sites": "code", "fg_skus": "code",
         "production_runs": "processing_lot", "customers": "name", "locations": "name"}
 
 
+def _pointing_at(conn, tables, parent):
+    """[(table, column)] holding a reference to `parent` (a foreign key, or for consumables any consumable_id column): the same rule as the server's _rows_pointing_at."""
+    out = []
+    for t in tables:
+        cols = {fk[3] for fk in conn.execute('PRAGMA foreign_key_list("%s")' % t) if fk[2] == parent}
+        if parent == "consumables" and "consumable_id" in {c[1] for c in conn.execute('PRAGMA table_info("%s")' % t)}:
+            cols.add("consumable_id")
+        out += [(t, c) for c in cols if t != parent]
+    return out
+
+
+def kw107_removable(conn, tables):
+    """Rows the KW-107 migration removes ON PURPOSE (decision N. Wrana 2026-12-10): every finished-good label item and every Sample Point vessel item, with every row
+    that points at them or at their received lots. An upper bound: a vessel a run's packaging uses is kept, which only removes less."""
+    if "consumables" not in tables:
+        return {}
+    cols = {c[1] for c in conn.execute("PRAGMA table_info(consumables)")}
+    where = [w for c, w in (("label_sku_code", "label_sku_code IS NOT NULL"), ("label_package", "label_package IS NOT NULL"),
+                            ("is_sample_container", "COALESCE(is_sample_container,0)=1")) if c in cols]
+    ids = [r[0] for r in conn.execute("SELECT id FROM consumables WHERE " + " OR ".join(where))] if where else []
+    if not ids:
+        return {}
+    out = {"consumables": len(ids)}
+
+    def count(parent, keys):
+        ph = ",".join("?" * len(keys))
+        for t, c in _pointing_at(conn, tables, parent):
+            out[t] = out.get(t, 0) + conn.execute('SELECT COUNT(*) FROM "%s" WHERE "%s" IN (%s)' % (t, c, ph), keys).fetchone()[0]
+    count("consumables", ids)
+    if "consumable_lots" in tables:
+        lots = [r[0] for r in conn.execute("SELECT id FROM consumable_lots WHERE consumable_id IN (%s)" % ",".join("?" * len(ids)), ids)]
+        if lots:
+            count("consumable_lots", lots)
+    return out
+
+
 def snapshot(path):
     conn = sqlite3.connect(path)
     try:
@@ -125,15 +161,10 @@ def snapshot(path):
             if t in tables and col in [r[1] for r in conn.execute('PRAGMA table_info("%s")' % t)]:
                 keys[t] = {r[0] for r in conn.execute('SELECT "%s" FROM "%s"' % (col, t))}
         fk = len(conn.execute("PRAGMA foreign_key_check").fetchall())
-        # rows a migration removes ON PURPOSE: the label items of the two products that use no labels (an item with stock history is kept, so only unused ones go)
-        removable = 0
-        if {"consumables", "consumable_txns", "run_label_commits"} <= set(tables) and "label_sku_code" in [r[1] for r in conn.execute("PRAGMA table_info(consumables)")]:
-            removable = conn.execute(
-                "SELECT COUNT(*) FROM consumables WHERE label_sku_code IN ('SACC-LKE','MACRO-LKE')"
-                " AND id NOT IN (SELECT consumable_id FROM consumable_txns) AND id NOT IN (SELECT consumable_id FROM run_label_commits)").fetchone()[0]
+        removable = kw107_removable(conn, tables)
         # a setting a migration drops ON PURPOSE (KW-104: the recovered-liquid estimate flag, no longer used by anything)
-        gone_settings = conn.execute("SELECT COUNT(*) FROM settings WHERE key IN ('separation_liquid_variance_flag_pct')").fetchone()[0] if "settings" in tables else 0
-        return {"tables": tables, "counts": counts, "keys": keys, "fk": fk, "removable": {"consumables": removable, "settings": gone_settings}, "integrity": conn.execute("PRAGMA integrity_check").fetchone()[0]}
+        removable["settings"] = conn.execute("SELECT COUNT(*) FROM settings WHERE key IN ('separation_liquid_variance_flag_pct')").fetchone()[0] if "settings" in tables else 0
+        return {"tables": tables, "counts": counts, "keys": keys, "fk": fk, "removable": removable, "integrity": conn.execute("PRAGMA integrity_check").fetchone()[0]}
     finally:
         conn.close()
 

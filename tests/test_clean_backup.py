@@ -50,7 +50,7 @@ def source(tmp_path_factory):
         # the source is written the way a database from before the "no labels" change was: old product name, inactive, with a label item
         sql(s, "UPDATE fg_skus SET name='Macrocystis Liquid Kelp Extract', active=0, uses_labels=1 WHERE code='MACRO-LKE'")
         sql(s, "INSERT INTO consumables (name,unit,on_hand,reorder_level,label_sku_code,label_package) VALUES ('FG Label - old Macro', 'ea', 9, 0, 'MACRO-LKE', 'New 1,000 L IBC Tote')")
-        sql(s, "DELETE FROM app_flags WHERE key='migrated_remove_labels_of_label_free_skus'")
+        sql(s, "DELETE FROM app_flags WHERE key='migrated_labels_samples_exit_kw107'")                  # KW-107 runs again when the backup is restored
         # KW-60: inventory items with suppliers, packs and a safety data sheet link; the four system items carry test values; a deleted tote (its number is never reused)
         sql(s, "UPDATE consumables SET cost_per_unit=5.5, reorder_level=40, organic=1, location='Shelf 9', last_counted_by='Test' WHERE name='Citric Acid'")
         citric = sql(s, "SELECT id FROM consumables WHERE name='Citric Acid'")[0][0]
@@ -148,8 +148,8 @@ def test_restoring_the_clean_backup_wipes_the_data_and_keeps_people_and_settings
         assert glob.glob(os.path.join(live.tmp, "backups", "pre-restore-*.db.gz"))
         skus = {x["code"]: x for x in admin.get("/api/refdata").json["skus"]}                          # the older data was migrated forward when it was restored
         assert skus["MACRO-LKE"]["name"] == "Macrocystis Kelp Extract" and skus["MACRO-LKE"]["active"]
-        assert sql(live, "SELECT COUNT(*) FROM consumables WHERE label_sku_code='MACRO-LKE'")[0][0] == 0
-        assert sql(live, "SELECT COUNT(*) FROM consumables WHERE label_sku_code='KELPIVEX'")[0][0] == 2
+        assert sql(live, "SELECT COUNT(*) FROM consumables WHERE label_sku_code IS NOT NULL")[0][0] == 0      # KW-107: no label items
+        assert sql(live, "SELECT COUNT(*) FROM sample_containers")[0][0] >= 4                                # the Sample Point list is configuration (KEEP)
         # and it works as a fresh system: harvest, run, ship
         rid = finished_run(admin)
         assert rid >= 1

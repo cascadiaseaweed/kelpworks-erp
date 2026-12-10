@@ -39,8 +39,8 @@ def lots(admin, rid):
     return [l for l in admin.get("/api/fg").json["fg"] if l["runId"] == rid]
 
 
-def label_stock(srv, sku):
-    return sql(srv, "SELECT on_hand FROM consumables WHERE label_sku_code=? AND label_package=?", (sku, IBC))[0][0]
+def ledger_lines(srv):
+    return sql(srv, "SELECT COUNT(*) FROM consumable_txns")[0][0]
 
 
 def assign(client, lot, sku="KELPIVEX", qty=None, password="", **kw):
@@ -67,15 +67,15 @@ def test_only_a_manager_with_the_password_can_assign(srv, people):
     assert lots(people["admin"], rid)[0]["skuAssigned"] is False
 
 
-def test_assigning_a_whole_lot_renames_it_in_place_deducts_the_labels_and_is_audited(srv, people):
+def test_assigning_a_whole_lot_renames_it_in_place_moves_no_stock_and_is_audited(srv, people):
     rid = bulk_run(srv, people, units=3)
     lot = lots(people["admin"], rid)[0]
-    before = label_stock(srv, "KELPIVEX")
+    before = ledger_lines(srv)
     r = assign(people["pm"], lot, "KELPIVEX", password=people["pm_pw"], note="customer order 1")
     assert r.status == 200, r.text
     new = lots(people["admin"], rid)
     assert len(new) == 1 and new[0]["lot"] == lot["lot"] and new[0]["sku"] == "KELPIVEX" and new[0]["skuAssigned"] and new[0]["madeAs"] == "SACC-LKE" and new[0]["assignedBy"]
-    assert label_stock(srv, "KELPIVEX") == before - 3
+    assert ledger_lines(srv) == before                                                       # KW-107: no label stock is deducted
     ev = sql(srv, "SELECT event_type, capacity, comment FROM release_events WHERE run_id=? AND event_type='fg_lot_sku_assigned'", (rid,))
     assert len(ev) == 1 and ev[0][1] == "Production Manager" and ev[0][2] == "customer order 1"
     assert people["admin"].get("/api/release/verify").json["ok"]                              # the hash chain is intact
