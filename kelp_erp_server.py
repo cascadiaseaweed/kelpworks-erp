@@ -620,6 +620,14 @@ CREATE TABLE IF NOT EXISTS locations (
     name TEXT PRIMARY KEY
 );
 
+-- KW-108: an inventory item's stock at each location. consumables.on_hand stays the item's TOTAL and always equals the sum of these rows (both are changed only by _consume).
+CREATE TABLE IF NOT EXISTS consumable_stock (
+    consumable_id INTEGER NOT NULL REFERENCES consumables(id),
+    location      TEXT NOT NULL,
+    on_hand       REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (consumable_id, location)
+);
+
 -- Stabilized inventory: one row per IBC tote of ground, citric-stabilized kelp.
 CREATE TABLE IF NOT EXISTS tote_lots (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2571,6 +2579,7 @@ def init_db():
             ensure_site_list(conn)
             ensure_destinations(conn)
             ensure_suppliers(conn)
+            ensure_stock_locations(conn)
             ensure_sds_supplier_links(conn)
             ensure_grade_rules(conn)
             ensure_loss_causes(conn)
@@ -5295,6 +5304,13 @@ def _merge_consumable(conn, from_name, into_name):
 
 def migrate(conn):
     """Idempotent schema migrations for databases created before a column existed."""
+    loc_cols = {r["name"] for r in conn.execute("PRAGMA table_info(locations)")}
+    if "active" not in loc_cols:
+        conn.execute("ALTER TABLE locations ADD COLUMN active INTEGER NOT NULL DEFAULT 1")              # KW-108: a location is switched off, never deleted
+    if "is_processing" not in loc_cols:
+        conn.execute("ALTER TABLE locations ADD COLUMN is_processing INTEGER NOT NULL DEFAULT 0")       # KW-108: the ONE processing site (runs, CIP, pre-processing draw stock here)
+    if "location" not in {r["name"] for r in conn.execute("PRAGMA table_info(consumable_txns)")}:
+        conn.execute("ALTER TABLE consumable_txns ADD COLUMN location TEXT")                            # KW-108: the location a ledger line changed (NULL = before KW-108)
     if "supplier_id" not in {r["name"] for r in conn.execute("PRAGMA table_info(consumable_suppliers)")}:
         conn.execute("ALTER TABLE consumable_suppliers ADD COLUMN supplier_id INTEGER REFERENCES suppliers(id)")        # KW-81: the item's approved-supplier link points at the supplier record
     for tbl, col, ddl in (("inventory_receipts", "currency", "TEXT"), ("inventory_receipts", "freight", "REAL"), ("inventory_receipts", "tax", "REAL"),
@@ -6117,6 +6133,63 @@ def link_supplier_records(conn, status):
             made.append(rec["name"])
         conn.execute("UPDATE consumable_suppliers SET supplier_id=? WHERE id=?", (rec["id"], r["id"]))
     return made
+
+
+DEFAULT_PROCESSING_LOCATION = "Port Edward Facility"
+
+
+def processing_location(conn):
+    """KW-108: the processing site (production runs, CIP, pre-processing, disposals and returned IBCs use stock here)."""
+    r = conn.execute("SELECT name FROM locations WHERE is_processing=1 ORDER BY name LIMIT 1").fetchone()
+    return r["name"] if r else DEFAULT_PROCESSING_LOCATION
+
+
+def home_location(conn, item):
+    """KW-108: where an item's stock is received / counted / adjusted unless another location is chosen: its own location when that is an
+    active location on the list, else the processing site."""
+    loc = (item["location"] or "").strip() if item else ""
+    if loc and conn.execute("SELECT 1 FROM locations WHERE name=? AND active=1", (loc,)).fetchone():
+        return loc
+    return processing_location(conn)
+
+
+def item_stock(conn, cid):
+    """KW-108: [{location, onHand}] for one item, rows that are not zero (or the only row), by location name."""
+    rows = conn.execute("SELECT location, on_hand FROM consumable_stock WHERE consumable_id=? ORDER BY location", (cid,)).fetchall()
+    out = [{"location": r["location"], "onHand": round(r["on_hand"], 6)} for r in rows if abs(r["on_hand"]) > 1e-9]
+    return out
+
+
+def place_unplaced_stock(conn):
+    """KW-108: give every item whose total is not yet held at any location (an item from before KW-108, or one created with an opening quantity)
+    its whole total at its home location. Never changes a total. Returns [(name, qty, location)]."""
+    placed = []
+    for c in conn.execute("SELECT * FROM consumables WHERE ABS(on_hand) > 1e-9 AND id NOT IN (SELECT consumable_id FROM consumable_stock)").fetchall():
+        loc = (c["location"] or "").strip()
+        if loc:
+            conn.execute("INSERT OR IGNORE INTO locations (name) VALUES (?)", (loc,))
+        loc = loc or processing_location(conn)
+        conn.execute("INSERT INTO consumable_stock (consumable_id, location, on_hand) VALUES (?,?,?)", (c["id"], loc, c["on_hand"]))
+        placed.append((c["name"], c["on_hand"], loc))
+    return placed
+
+
+def ensure_stock_locations(conn):
+    """KW-108: a processing site always exists (Port Edward Facility until an administrator moves it), and every item's existing stock is placed at a
+    location. The first time (upgrade) the placement is written to the configuration log; afterwards an item created with an opening quantity is placed quietly."""
+    if not conn.execute("SELECT 1 FROM locations WHERE is_processing=1").fetchone():
+        conn.execute("INSERT OR IGNORE INTO locations (name) VALUES (?)", (DEFAULT_PROCESSING_LOCATION,))
+        conn.execute("UPDATE locations SET is_processing=1, active=1 WHERE name=?", (DEFAULT_PROCESSING_LOCATION,))
+
+    def first():
+        placed = place_unplaced_stock(conn)
+        conn.execute("INSERT INTO config_log (area,key,field,old_value,new_value,changed_by,changed_at) VALUES ('location','kw108_stock','Existing stock placed at a location',?,?,?,?)",
+                     (None, "%d item(s); processing site %s%s" % (len(placed), processing_location(conn),
+                                                                   ("; " + "; ".join("%s %g at %s" % p for p in placed[:60])) if placed else ""), "System", now_iso()))
+        if placed:
+            logger.info("KW-108: stock of %d item(s) placed at a location", len(placed))
+    if not run_once(conn, "stock_by_location_kw108", first):
+        place_unplaced_stock(conn)
 
 
 def ensure_suppliers(conn):
@@ -9598,6 +9671,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.route_loss_causes(method, seg, conn, user)
         if seg[:2] == ["api", "sample-containers"]:
             return self.route_sample_containers(method, seg, conn, user)
+        if seg[:2] == ["api", "locations"]:
+            return self.route_locations(method, seg, conn, user)
         if seg == ["api", "requisition-contact"] and method == "GET":
             return requisition_contact_get(conn)
         if seg == ["api", "requisition-contact"] and method == "PUT":
@@ -9889,6 +9964,7 @@ class Handler(BaseHTTPRequestHandler):
                 "sopSpots": list(SOP_SPOT_INFO.values()), "sopLinks": self._sop_links_by_spot(conn),
                 "settings": get_settings(conn), "containers": containers, "containerAliases": container_name_aliases(conn),
                 "sampleContainers": sample_containers_list(conn),
+                "stockLocations": self._locations_list(conn), "processingLocation": processing_location(conn),
                 "qcFields": qc_fields, "requiredFields": required_keys_by_stage(),
                 "lossStages": LOSS_STAGES, "lossKinds": [{"code": c, "name": n, "unit": u} for c, n, u in LOSS_KINDS], "lossDisposal": LOSS_DISPOSAL,
                 "lossCauses": [{"id": r["id"], "name": r["name"]} for r in conn.execute("SELECT id, name FROM loss_causes WHERE active=1 ORDER BY sort_order, id")],
@@ -11542,6 +11618,58 @@ class Handler(BaseHTTPRequestHandler):
         active = (1 if d["active"] not in (False, 0, "0") else 0) if "active" in d else base["active"]
         order = int(num(d["sortOrder"], base["sort_order"])) if "sortOrder" in d else base["sort_order"]
         return {"name": name, "amount": amount, "amount_unit": unit, "active": active, "sort_order": order}
+
+    def _locations_list(self, conn):
+        """KW-108: every location with whether it is in use, whether it is the processing site and how many items hold stock there."""
+        held = {r["location"]: r["n"] for r in conn.execute("SELECT location, COUNT(*) n FROM consumable_stock WHERE ABS(on_hand) > 1e-9 GROUP BY location")}
+        return [{"name": r["name"], "active": bool(r["active"]), "processing": bool(r["is_processing"]), "itemsHeld": held.get(r["name"], 0)}
+                for r in conn.execute("SELECT * FROM locations ORDER BY (active != 1), name")]
+
+    def route_locations(self, method, seg, conn, user):
+        """KW-108: the location list. Everyone reads it; an administrator adds a location, switches one off / on and chooses the processing site.
+        A location is never deleted or renamed (stock, totes and finished goods name it); every change is a config_log line (area 'location')."""
+        if seg == ["api", "locations"] and method == "GET":
+            return {"locations": self._locations_list(conn)}
+        if seg == ["api", "locations", "log"] and method == "GET":
+            self._require_admin(user)
+            return {"log": [dict(key=r["key"], field=r["field"], old=r["old_value"], new=r["new_value"], by=r["changed_by"], at=r["changed_at"])
+                            for r in conn.execute("SELECT * FROM config_log WHERE area='location' ORDER BY id DESC LIMIT 300")]}
+        if seg == ["api", "locations"] and method in ("POST", "PUT"):
+            self._require_admin(user)
+            d = self._body_json()
+            name = " ".join((str(d.get("name") or "")).split())[:80]
+            if not name:
+                raise ApiError(400, "Enter the location name")
+            who = user["name"] if user else None
+            row = conn.execute("SELECT * FROM locations WHERE LOWER(name)=LOWER(?)", (name,)).fetchone()
+
+            def log(field, old, new):
+                conn.execute("INSERT INTO config_log (area,key,field,old_value,new_value,changed_by,changed_at) VALUES ('location',?,?,?,?,?,?)", (name, field, old, new, who, now_iso()))
+            if method == "POST":
+                if row:
+                    raise ApiError(409, "%s is already on the list" % row["name"])
+                conn.execute("INSERT INTO locations (name, active, is_processing) VALUES (?,1,0)", (name,))
+                log("Added", None, name)
+                return {"locations": self._locations_list(conn)}
+            if not row:
+                raise ApiError(404, "Location not found")
+            name = row["name"]
+            if "active" in d:
+                want = 1 if d["active"] in (True, 1, "1", "true") else 0
+                if want != row["active"]:
+                    if not want and row["is_processing"]:
+                        raise ApiError(409, "%s is the processing site: choose another processing site first" % name)
+                    conn.execute("UPDATE locations SET active=? WHERE name=?", (want, name))
+                    log("In use", "yes" if row["active"] else "no", "yes" if want else "no")
+            if d.get("processing") in (True, 1, "1", "true") and not row["is_processing"]:
+                old = processing_location(conn)
+                conn.execute("UPDATE locations SET is_processing=0")
+                conn.execute("UPDATE locations SET is_processing=1, active=1 WHERE name=?", (name,))
+                log("Processing site", old, name)
+            elif d.get("processing") in (False, 0, "0", "false") and row["is_processing"]:
+                raise ApiError(400, "There is always a processing site: make another location the processing site instead")
+            return {"locations": self._locations_list(conn)}
+        raise ApiError(404, "Unknown locations endpoint")
 
     def route_sample_containers(self, method, seg, conn, user):
         if seg == ["api", "sample-containers"] and method == "GET":
@@ -13456,6 +13584,7 @@ class Handler(BaseHTTPRequestHandler):
                 conn.execute("UPDATE document_reads SET receipt_id=? WHERE id=?", (rid, rd["id"]))
                 self._receipt_log(conn, rid, "Filled from document", None, "read #%d (%s)" % (rd["id"], rd["reader"]), None, user)
         made = []
+        loc = self._stock_location(conn, c, d.get("location"))                    # KW-108: where the delivery is put away
         for qty, supplier_lot, expiry, unit_price, item_code, as_text, inv_desc, line_total in prepared:
             base = "%s-%s" % (c["item_number"] or "ITEM%d" % c["id"], received.replace("-", ""))
             n = conn.execute("SELECT COUNT(*) FROM consumable_lots WHERE lot_code LIKE ?", (base + "-%",)).fetchone()[0] + 1
@@ -13467,7 +13596,7 @@ class Handler(BaseHTTPRequestHandler):
                 " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (cid, code, (d.get("supplier") or "").strip() or None, supplier_lot, received, expiry, qty, qty, po, (d.get("notes") or "").strip() or None, who, now_iso(),
                  rid, item_code, unit_price, as_text, inv_desc, line_total))
-            self._consume(conn, cid, qty, "Received (lot %s, supplier lot %s)" % (code, supplier_lot[:40]), code, who)
+            self._consume(conn, cid, qty, "Received (lot %s, supplier lot %s)" % (code, supplier_lot[:40]), code, who, location=loc)
             self._lot_log(conn, cur.lastrowid, "received", "%s %s%s" % (qty, c["unit"], (" (" + as_text + ")") if as_text else ""), None, user)
             made.append(cur.lastrowid)
         lots_out = [self._lot_public(conn, conn.execute("SELECT * FROM consumable_lots WHERE id=?", (i,)).fetchone()) for i in made]
@@ -13795,7 +13924,10 @@ class Handler(BaseHTTPRequestHandler):
         conn.execute("UPDATE consumable_lots SET unit_price=?, line_total=?, received_as=?, qty_received=?, qty_remaining=? WHERE id=?",
                      (price, total, as_text, qty_new, remaining, lot["id"]))
         if abs(delta) > 1e-9:
-            self._consume(conn, c["id"], delta, "Receipt correction (lot %s): quantity %g -> %g" % (lot["lot_code"], lot["qty_received"], qty_new), lot["lot_code"], who, to_lots=False)
+            first = conn.execute("SELECT location FROM consumable_txns WHERE consumable_id=? AND ref=? AND delta>0 AND location IS NOT NULL ORDER BY id LIMIT 1",
+                                 (c["id"], lot["lot_code"])).fetchone()              # KW-108: corrected where the lot was received
+            self._consume(conn, c["id"], delta, "Receipt correction (lot %s): quantity %g -> %g" % (lot["lot_code"], lot["qty_received"], qty_new), lot["lot_code"], who, to_lots=False,
+                          location=first["location"] if first else home_location(conn, c))
         for label, old, new in changes:
             self._lot_log(conn, lot["id"], "receipt_corrected", "%s: %s -> %s" % (label, old, new), reason, user)
             if lot["receipt_id"]:
@@ -13821,7 +13953,10 @@ class Handler(BaseHTTPRequestHandler):
                 prev = {}
                 for h in conn.execute("SELECT consumable_id, old_name FROM consumable_name_history ORDER BY id DESC"):
                     prev.setdefault(h["consumable_id"], []).append(h["old_name"])
-                return {"consumables": [dict(self._consumable_public(r), sds=sds.get(r["id"], []), previousNames=prev.get(r["id"], []), lotCount=lots.get(r["id"], (0, 0))[0],
+                stock = {}
+                for s in conn.execute("SELECT consumable_id, location, on_hand FROM consumable_stock WHERE ABS(on_hand) > 1e-9 ORDER BY location"):
+                    stock.setdefault(s["consumable_id"], []).append({"location": s["location"], "onHand": round(s["on_hand"], 6)})
+                return {"consumables": [dict(self._consumable_public(r), stock=stock.get(r["id"], []), homeLocation=home_location(conn, r), sds=sds.get(r["id"], []), previousNames=prev.get(r["id"], []), lotCount=lots.get(r["id"], (0, 0))[0],
                                              lotsRemaining=round(lots.get(r["id"], (0, 0))[1], 4), packs=packs.get(r["id"], []), suppliers=suppliers.get(r["id"], [])) for r in rows]}
             if method == "POST":
                 d = self._body_json()
@@ -13893,6 +14028,7 @@ class Handler(BaseHTTPRequestHandler):
                                  (name, "Item identity", None, "; ".join(bits), user["name"] if user else None, now_iso()))
                 if not item_number:
                     assign_item_numbers(conn)
+                place_unplaced_stock(conn)                   # KW-108: an opening quantity is held at the item's location (else the processing site)
                 return {"ok": True, "itemNumber": conn.execute("SELECT item_number FROM consumables WHERE id=?", (cur.lastrowid,)).fetchone()["item_number"]}
         if len(seg) == 4 and seg[2].isdigit() and seg[3] == "lots" and method == "GET":
             c = conn.execute("SELECT * FROM consumables WHERE id=?", (int(seg[2]),)).fetchone()
@@ -13951,12 +14087,17 @@ class Handler(BaseHTTPRequestHandler):
             note = (d.get("note") or "").strip()[:200]
             if reason == "Other" and not note:
                 raise ApiError(400, "Describe the reason")
-            before = c["on_hand"]
+            loc = self._stock_location(conn, c, d.get("location"))                # KW-108: a count is of ONE location's shelf
+            bal = conn.execute("SELECT on_hand FROM consumable_stock WHERE consumable_id=? AND location=?", (cid, loc)).fetchone()
+            before = round(bal["on_hand"], 6) if bal else 0.0
             delta = round(counted - before, 6)
             label = "Stocktake count: %s%s" % (reason, (" - " + note) if note else "")
-            self._consume(conn, cid, delta, label, None, user["name"] if user else None)
+            self._consume(conn, cid, delta, label, None, user["name"] if user else None, location=loc)
             conn.execute("UPDATE consumables SET last_counted_at=?, last_counted_by=? WHERE id=?", (now_iso(), user["name"] if user else None, cid))
-            return {"previous": before, "counted": counted, "delta": delta, "onHand": conn.execute("SELECT on_hand FROM consumables WHERE id=?", (cid,)).fetchone()["on_hand"]}
+            return {"previous": before, "counted": counted, "delta": delta, "location": loc,
+                    "onHand": conn.execute("SELECT on_hand FROM consumables WHERE id=?", (cid,)).fetchone()["on_hand"], "stock": item_stock(conn, cid)}
+        if len(seg) == 4 and seg[2].isdigit() and seg[3] == "transfer" and method == "POST":
+            return self._transfer_stock(conn, user, int(seg[2]), self._body_json())
         if len(seg) == 4 and seg[2].isdigit() and seg[3] == "history" and method == "GET":
             cid = int(seg[2])
             if not conn.execute("SELECT 1 FROM consumables WHERE id=?", (cid,)).fetchone():
@@ -13978,9 +14119,9 @@ class Handler(BaseHTTPRequestHandler):
             if delta == 0:
                 raise ApiError(400, "Adjustment delta must be non-zero")
             self._consume(conn, cid, delta, d.get("reason") or "Manual adjustment", d.get("ref"),
-                          user["name"] if user else None)
+                          user["name"] if user else None, location=self._stock_location(conn, c, d.get("location")))
             return {"onHand": conn.execute(
-                "SELECT on_hand FROM consumables WHERE id=?", (cid,)).fetchone()["on_hand"]}
+                "SELECT on_hand FROM consumables WHERE id=?", (cid,)).fetchone()["on_hand"], "stock": item_stock(conn, cid)}
         if len(seg) == 3 and seg[2].isdigit() and method == "PUT":
             cid = int(seg[2])
             c = conn.execute("SELECT * FROM consumables WHERE id=?", (cid,)).fetchone()
@@ -14225,16 +14366,28 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, "Row %d: onHand must be a number" % i)
             if new_on_hand < 0:
                 raise ApiError(400, "Row %d: onHand cannot be negative" % i)
-            delta = new_on_hand - c["on_hand"]
+            # KW-108: with a location column, onHand is the stock AT that location; without one it is the item's total and the difference goes to its home location
+            if (row.get("location") or "").strip():
+                try:
+                    loc = self._stock_location(conn, c, row.get("location"))
+                except ApiError as e:
+                    raise ApiError(400, "Row %d: %s" % (i, e.message))
+                bal = conn.execute("SELECT on_hand FROM consumable_stock WHERE consumable_id=? AND location=?", (c["id"], loc)).fetchone()
+                delta = round(new_on_hand - (bal["on_hand"] if bal else 0), 6)
+            else:
+                loc = home_location(conn, c)
+                delta = round(new_on_hand - c["on_hand"], 6)
             if delta:
                 self._consume(conn, c["id"], delta, (row.get("reason") or "").strip() or "Bulk import",
-                              "Bulk import", user["name"] if user else None)
+                              "Bulk import", user["name"] if user else None, location=loc)
                 updated += 1
         return {"updated": updated}
 
-    def _consume(self, conn, consumable_id, delta, reason, ref, user_name=None, to_lots=True):
-        """The one path that changes an item's stock: on_hand + one ledger line, and (to_lots) the lots the use came from / goes back to. to_lots=False is for a correction of a lot's own
-        quantity (KW-91): the caller updates that lot itself, so a decrease is not taken from other lots and an increase refunds no use."""
+    def _consume(self, conn, consumable_id, delta, reason, ref, user_name=None, to_lots=True, location=None):
+        """The one path that changes an item's stock: on_hand + the stock at ONE location (KW-108; default the processing site, where runs, CIP and
+        pre-processing draw) + one ledger line naming that location, and (to_lots) the lots the use came from / goes back to. to_lots=False is for a
+        correction of a lot's own quantity (KW-91) and for a transfer between locations: the caller updates that lot itself, so a decrease is not taken
+        from other lots and an increase refunds no use. A location's stock may go negative: stock never blocks anything."""
         as_of = None
         if ref:
             hist = conn.execute("SELECT run_date, hist_deduct FROM production_runs WHERE processing_lot=? AND is_historical=1", (ref,)).fetchone()
@@ -14242,15 +14395,60 @@ class Handler(BaseHTTPRequestHandler):
                 if not hist["hist_deduct"]:
                     return                                       # a historical run entered "without touching inventory": no stock, no ledger, no lots
                 as_of = hist["run_date"]
+        loc = (location or "").strip() or processing_location(conn)
         conn.execute("UPDATE consumables SET on_hand = on_hand + ? WHERE id=?", (delta, consumable_id))
-        conn.execute("INSERT INTO consumable_txns (consumable_id,delta,reason,ref,user_name,created_at)"
-                     " VALUES (?,?,?,?,?,?)", (consumable_id, delta, reason, ref, user_name, now_iso()))
+        conn.execute("INSERT INTO consumable_stock (consumable_id, location, on_hand) VALUES (?,?,?)"
+                     " ON CONFLICT(consumable_id, location) DO UPDATE SET on_hand = ROUND(on_hand + excluded.on_hand, 6)", (consumable_id, loc, delta))
+        conn.execute("INSERT INTO consumable_txns (consumable_id,delta,reason,ref,user_name,created_at,location)"
+                     " VALUES (?,?,?,?,?,?,?)", (consumable_id, delta, reason, ref, user_name, now_iso(), loc))
         if not to_lots:
             return
         if delta < 0:
             self._lots_allocate(conn, consumable_id, -delta, ref, reason, as_of)  # recall traceability: which lot(s) the stock came from
         elif delta > 0 and ref:
             self._lots_refund(conn, consumable_id, delta, ref)                  # a refund of what that reference used goes back to the same lot(s)
+
+    def _stock_location(self, conn, item, raw):
+        """KW-108: the location a receive / count / adjustment / bulk line names (an active location on the list, else 400); blank = the item's home location."""
+        name = (str(raw or "")).strip()
+        if not name:
+            return home_location(conn, item)
+        r = conn.execute("SELECT name FROM locations WHERE LOWER(name)=LOWER(?) AND active=1", (name,)).fetchone()
+        if not r:
+            raise ApiError(400, "Choose a location from the list (%s is not an active location)" % name)
+        return r["name"]
+
+    def _transfer_stock(self, conn, user, cid, d):
+        """KW-108: move stock of one item from one location to another. Two ledger lines (out of one, into the other) with who, when and why;
+        the item's total and its lots do not change. The source may go negative (stock never blocks)."""
+        c = conn.execute("SELECT * FROM consumables WHERE id=?", (cid,)).fetchone()
+        if not c:
+            raise ApiError(404, "Item not found")
+        frm = (str(d.get("fromLocation") or "")).strip()
+        src = conn.execute("SELECT location FROM consumable_stock WHERE consumable_id=? AND LOWER(location)=LOWER(?)", (cid, frm)).fetchone() if frm else None
+        if src:
+            frm = src["location"]
+        else:
+            frm = self._stock_location(conn, c, frm) if frm else None
+        if not frm:
+            raise ApiError(400, "Choose the location the stock is moved from")
+        to = self._stock_location(conn, c, d.get("toLocation")) if (str(d.get("toLocation") or "")).strip() else None
+        if not to:
+            raise ApiError(400, "Choose the location the stock is moved to")
+        if to == frm:
+            raise ApiError(400, "Choose two different locations")
+        qty = numn(d.get("qty"))
+        if qty is None or qty <= 0:
+            raise ApiError(400, "Enter a quantity greater than 0")
+        if c["is_container"] and abs(qty - round(qty)) > 1e-9:
+            raise ApiError(400, "%s is moved in whole units" % c["name"])
+        reason = (str(d.get("reason") or "")).strip()[:200]
+        if len(reason) < 3:
+            raise ApiError(400, "Enter the reason for the transfer")
+        who = user["name"] if user else None
+        self._consume(conn, cid, -qty, "Transfer to %s: %s" % (to, reason), None, who, to_lots=False, location=frm)
+        self._consume(conn, cid, qty, "Transfer from %s: %s" % (frm, reason), None, who, to_lots=False, location=to)
+        return {"ok": True, "onHand": conn.execute("SELECT on_hand FROM consumables WHERE id=?", (cid,)).fetchone()["on_hand"], "stock": item_stock(conn, cid)}
 
     def _lots_allocate(self, conn, cid, qty, ref, reason, as_of=None):
         """Assign a use of `qty` to lots: not-expired lots first by earliest expiry (no expiry last), then expired ones, never a lot on hold. Whatever the
@@ -14347,7 +14545,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
     def _consumable_history(self, conn, cid):
-        return [{"delta": r["delta"], "reason": r["reason"], "ref": r["ref"],
+        return [{"delta": r["delta"], "reason": r["reason"], "ref": r["ref"], "location": r["location"],
                  "userName": r["user_name"], "createdAt": r["created_at"]}
                 for r in conn.execute(
                     "SELECT * FROM consumable_txns WHERE consumable_id=? ORDER BY created_at DESC, id DESC", (cid,))]
@@ -15358,6 +15556,11 @@ class Handler(BaseHTTPRequestHandler):
                                           % (b["batch_lot"], item["name"] if item else "(removed item)", e, g),
                                "action": "Apply the difference (%+g) to the item's stock; the correction is written to the inventory ledger." % (e - g),
                                "repair": "restock_preproc" if item else None})
+        for c in conn.execute("SELECT c.id, c.name, c.unit, c.on_hand, COALESCE(SUM(s.on_hand), 0) held FROM consumables c LEFT JOIN consumable_stock s ON s.consumable_id=c.id"
+                              " GROUP BY c.id HAVING ABS(c.on_hand - COALESCE(SUM(s.on_hand), 0)) > 1e-6 ORDER BY c.name").fetchall():      # KW-108
+            issues.append({"severity": "warning", "area": "Stock by location", "runId": None, "run": None,
+                           "message": "%s: the total on hand is %g %s but the locations hold %g %s." % (c["name"], c["on_hand"], c["unit"], c["held"], c["unit"]),
+                           "action": "The stock was changed outside the inventory ledger: investigate (a database edit or a fault) before correcting it.", "repair": None})
         chain = release_verify_chain(conn)
         if not chain["ok"]:
             issues.append({"severity": "error", "area": "Audit trail", "runId": chain["runId"], "run": None,
@@ -19230,9 +19433,9 @@ class Handler(BaseHTTPRequestHandler):
             "SELECT COALESCE(location,'(unspecified)') loc, COALESCE(SUM(qty),0) units, "
             "COALESCE(SUM(qty*litres_each),0) litres FROM fg_lots "
             "WHERE status NOT IN ('sold','disposed') AND qty>0 GROUP BY location ORDER BY litres DESC")
-        loc_cons = rows(
-            "SELECT COALESCE(location,'(unspecified)') loc, name, on_hand, unit "
-            "FROM consumables ORDER BY loc, name")
+        loc_cons = rows(                                                     # KW-108: the stock held at each location
+            "SELECT s.location loc, c.name, s.on_hand, c.unit FROM consumable_stock s JOIN consumables c ON c.id=s.consumable_id "
+            "WHERE ABS(s.on_hand) > 1e-9 ORDER BY loc, c.name")
 
         return {
             "month": month or start[:7], "from": start, "to": end,

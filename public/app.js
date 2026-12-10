@@ -6298,6 +6298,38 @@ function editLossCause(c, after) {
 
 /* Admin (KW-107): the Sample Point containers offered in the production log. Not inventory: nothing is received, counted or deducted.
    Never deleted (a run keeps the container text it was written with): a container is switched off instead. */
+// KW-108: the locations inventory stock is held at. An administrator adds one, switches one off (never deleted: stock, totes and finished goods name it) and chooses
+// the processing site, where production runs, CIP and pre-processing draw stock and emptied IBCs return. Every change is logged.
+async function drawAdminLocations(v) {
+  const { locations } = await api('GET', '/locations');
+  State.ref.stockLocations = locations;
+  v.append(el('div', { class: 'page-head', style: 'margin-top:28px' }, el('h2', {}, 'Locations'),
+    el('div', { class: 'actions' }, el('button', { class: 'secondary', onclick: locationLog }, 'History'), el('button', { onclick: addLocation }, '+ Add location'))));
+  v.append(el('div', { class: 'help', style: 'margin:-6px 0 8px' }, 'Where inventory items are kept. Each item shows its stock at every location and the total. Receiving, counting and “used outside production” choose a location; '
+    + 'production runs, CIP and pre-processing use the processing site. A location is never deleted: switch it off and it is no longer offered. Every change is logged.'));
+  const set = async (body, msg) => { await api('PUT', '/locations', body); State.ref = await api('GET', '/refdata'); toast(msg); render(); };
+  v.append(table(['Location', 'Items held', 'Status', ''], locations.map(l => [
+    el('span', {}, l.name, l.processing ? el('span', { class: 'badge pending_release', style: 'margin-left:6px' }, 'Processing site') : null), l.itemsHeld,
+    l.active ? badge('on_hand', 'In use') : badge('disposed', 'Off'),
+    rowActions([
+      l.processing ? null : ['Make processing site', () => { if (!confirm('Make ' + l.name + ' the processing site? Production runs, CIP and pre-processing will draw stock there from now on.')) return;
+        return set({ name: l.name, processing: true }, l.name + ' is now the processing site'); }],
+      l.processing ? null : [l.active ? 'Switch off' : 'Switch on', () => set({ name: l.name, active: !l.active }, l.name + (l.active ? ' switched off' : ' switched on'))],
+    ].filter(Boolean))]), [false, true, false, false]));
+}
+function addLocation() {
+  const name = el('input', { placeholder: 'e.g. Port Alberni' });
+  modal('Add a location', el('div', {}, field('Name', name)), async () => {
+    await api('POST', '/locations', { name: name.value });
+    State.ref = await api('GET', '/refdata');
+    toast('Location added'); render();
+  }, 'Add');
+}
+async function locationLog() {
+  const { log } = await api('GET', '/locations/log');
+  modal('Locations: history', log.length ? table(['When', 'Location', 'Change', 'From', 'To', 'By'], log.map(l => [fmtWhen(l.at), l.key, l.field, l.old || '—', l.new || '—', l.by || '—']), [false, false, false, false, false, false])
+    : el('div', { class: 'help' }, 'No changes yet.'), async () => {}, 'Close', { noCancel: true });
+}
 async function drawAdminSampleContainers(v) {
   const { containers } = await api('GET', '/sample-containers');
   v.append(el('div', { class: 'page-head', style: 'margin-top:28px' }, el('h2', {}, 'Sample containers'),
@@ -6966,7 +6998,7 @@ async function pageConsumables(v) {
     if (opts.showMaker === 'full') { headers.push('Grade / form'); bools.push(false); }
     if (opts.showSds) { headers.push('SDS'); bools.push(false); }
     if (opts.showVolume) { headers.push('Volume (L)'); bools.push(true); }
-    headers.push('Location', 'On hand', 'Reorder at', 'Cost/unit', '', 'Actions');
+    headers.push('Stock by location', 'On hand (total)', 'Reorder at', 'Cost/unit', '', 'Actions');
     bools.push(false, true, true, true, false, false);
     const rowItems = [];                         // row index -> item (null for a group heading), for the row-click history
     const makeRow = c => {
@@ -6983,7 +7015,7 @@ async function pageConsumables(v) {
       // so their on-hand quantity displays with no
       // decimals; reagents (kg of Citric Acid, etc.) keep their fractional display.
       const onHandText = fmt(c.onHand, opts.wholeUnits ? 0 : 1) + ' ' + c.unit;
-      row.push(c.location || '—', c.lastCountedAt ? el('span', { title: 'Last counted ' + fmtWhen(c.lastCountedAt) + (c.lastCountedBy ? ' by ' + c.lastCountedBy : '') }, onHandText) : onHandText, fmt(c.reorderLevel, 1),
+      row.push(stockLocationsCell(c, opts.wholeUnits ? 0 : 1), c.lastCountedAt ? el('span', { title: 'Last counted ' + fmtWhen(c.lastCountedAt) + (c.lastCountedBy ? ' by ' + c.lastCountedBy : '') }, onHandText) : onHandText, fmt(c.reorderLevel, 1),
         c.costPerUnit != null ? '$' + fmt(c.costPerUnit, 2) : '—',
         badge(c.low ? 'low' : 'ok', c.low ? 'LOW' : 'OK'),
         rowActions([['Receive', () => adjustC(c, 1)], ['Adjust', () => adjustStock(c)], ['Lots' + (c.lotCount ? ' (' + c.lotCount + ')' : ''), () => openItemLots(c)],
@@ -7016,6 +7048,23 @@ async function pageConsumables(v) {
   }
   draw();
 }
+// KW-108: stock of one item at several locations. The item's On hand is the total; each location keeps its own balance. Receive, count and "used outside production"
+// name a location (default the item's own); runs, CIP and pre-processing draw at the processing site (Admin > Locations).
+const activeStockLocations = () => ((State.ref && State.ref.stockLocations) || []).filter(l => l.active).map(l => l.name);
+function stockLocationSelect(c, current) {
+  const names = activeStockLocations();
+  const pick = current || c.homeLocation || (State.ref && State.ref.processingLocation) || '';
+  if (pick && !names.includes(pick)) names.push(pick);
+  const s = selectFrom('', names.map(n => [n, n + (State.ref && n === State.ref.processingLocation ? ' (processing site)' : '')]));
+  s.value = pick;
+  return s;
+}
+const stockAt = (c, loc) => ((c.stock || []).find(s => s.location === loc) || { onHand: 0 }).onHand;
+function stockLocationsCell(c, digits) {
+  const st = c.stock || [];
+  if (!st.length) return c.homeLocation || c.location || '—';
+  return el('div', { class: 'stock-locs' }, ...st.map(s => el('div', { class: s.onHand < 0 ? 'neg' : '' }, s.location + ': ', el('b', {}, fmt(s.onHand, digits) + ' ' + c.unit))));
+}
 const STOCK_UNITS = ['kg', 'g', 'L', 'mL', 'ea'];
 const COUNT_REASONS = ['Stocktake correction', 'Damaged', 'Expired', 'Spill or loss', 'Found or returned', 'Other'];
 const DOC_KINDS = [['invoice', 'Invoice'], ['delivery', 'Delivery document (BOL / packing slip)'], ['coa', 'Certificate of analysis'], ['freight', 'Freight invoice'], ['other', 'Other']];
@@ -7032,8 +7081,17 @@ async function uploadReceiptDocs(rid, files0, kind) {
 // a shortage comes out of the earliest-expiry lot); USED records stock that left without being counted (a spill, lab or R&D use, a discard).
 function adjustStock(c) {
   const whole = c.isContainer;
-  const modeSel = selectFrom('', [['count', 'Count: set the stock to what is on the shelf'], ['used', 'Used outside production, lost or discarded']]);
+  const modeSel = selectFrom('', [['count', 'Count: set the stock to what is on the shelf'], ['used', 'Used outside production, lost or discarded'],
+    ['transfer', 'Transfer: move stock to another location']]);
   const hold = el('div', {});
+  const locSel = stockLocationSelect(c);                                   // KW-108: the location counted / used at
+  const fromSel = stockLocationSelect(c, (c.stock || []).length ? c.stock.slice().sort((a, b) => b.onHand - a.onHand)[0].location : null);
+  const toSel = stockLocationSelect(c);
+  const tQty = el('input', { type: 'number', min: '0', step: whole ? '1' : 'any', value: '' });
+  const tWhy = el('input', { placeholder: 'e.g. trucked to Port Edward for the next runs' });
+  const tNote = el('div', { class: 'help', style: 'font-weight:600' });
+  const showT = () => { tNote.textContent = 'At ' + fromSel.value + ': ' + fmt(stockAt(c, fromSel.value), whole ? 0 : 2) + ' ' + c.unit + '  ·  at ' + toSel.value + ': ' + fmt(stockAt(c, toSel.value), whole ? 0 : 2) + ' ' + c.unit; };
+  [fromSel, toSel].forEach(x => x.addEventListener('change', showT));
   const packSel = c.packs && c.packs.length ? selectFrom('', [['', '— none, type the total —'], ...c.packs.map(p => [String(p.id), p.name + ' (' + fmt(p.qtyPerPack, 2) + ' ' + c.unit + ')'])]) : null;
   const packN = el('input', { type: 'number', min: '0', step: '1', placeholder: 'number of full packs' });
   const packNField = field('Full packs', packN);
@@ -7051,24 +7109,31 @@ function adjustStock(c) {
     return loose;
   };
   function showDiff() {
-    const n = counted();
-    if (n == null || Number.isNaN(n)) { diff.textContent = 'On hand in KelpWorks: ' + fmt(c.onHand, whole ? 0 : 2) + ' ' + c.unit; return; }
-    const d = Math.round((n - c.onHand) * 1e6) / 1e6;
-    diff.textContent = 'On hand in KelpWorks: ' + fmt(c.onHand, whole ? 0 : 2) + ' ' + c.unit + '  ·  counted ' + fmt(n, 2) + '  ·  ' + (d === 0 ? 'no difference' : (d > 0 ? 'surplus +' : 'shortage ') + fmt(d, 2) + ' ' + c.unit);
+    const n = counted(), have = stockAt(c, locSel.value);
+    const head = 'On hand in KelpWorks at ' + locSel.value + ': ' + fmt(have, whole ? 0 : 2) + ' ' + c.unit;
+    if (n == null || Number.isNaN(n)) { diff.textContent = head; return; }
+    const d = Math.round((n - have) * 1e6) / 1e6;
+    diff.textContent = head + '  ·  counted ' + fmt(n, 2) + '  ·  ' + (d === 0 ? 'no difference' : (d > 0 ? 'surplus +' : 'shortage ') + fmt(d, 2) + ' ' + c.unit);
   }
+  locSel.addEventListener('change', showDiff);
   [packSel, packN, looseInp].forEach(x => x && x.addEventListener('input', showDiff));
   if (packSel) packSel.addEventListener('change', () => { syncPack(); showDiff(); });
   function draw() {
     hold.innerHTML = '';
-    if (modeSel.value === 'count') {
-      hold.append(diff,
+    if (modeSel.value === 'transfer') {
+      hold.append(el('div', { class: 'form-row' }, field('From', fromSel), field('To', toSel)), tNote,
+        el('div', { class: 'form-row' }, field('Quantity (' + c.unit + ')', tQty), field('Reason', tWhy)),
+        el('div', { class: 'help' }, 'The item’s total does not change. Two lines go to its history (out of one location, into the other) with your name, the date and the reason.'));
+      showT();
+    } else if (modeSel.value === 'count') {
+      hold.append(field('Location counted', locSel), diff,
         packSel ? el('div', { class: 'form-row' }, field('Pack size (optional)', packSel), packNField) : null,
         field(packSel ? 'Loose, or the total if no pack size (' + c.unit + ')' : 'Counted (' + c.unit + ')', looseInp),
         el('div', { class: 'form-row' }, field('Reason for the difference', reasonSel), field('Note', note)),
         el('div', { class: 'help' }, 'The difference is written to the item’s history with your name and the date. A shortage is taken from the lot that expires first; a surplus is stock that is not in a lot.'));
       syncPack(); showDiff();
     } else {
-      hold.append(field('Quantity used (' + c.unit + ')', amt), field('Reason / reference', why),
+      hold.append(el('div', { class: 'form-row' }, field('Location', locSel), field('Quantity used (' + c.unit + ')', amt)), field('Reason / reference', why),
         el('div', { class: 'help' }, 'For stock that leaves without a production run: a spill, lab or R&D use, a discard. To correct the stock to a physical count, choose Count instead.'));
     }
   }
@@ -7077,15 +7142,20 @@ function adjustStock(c) {
     sl('Last counted', c.lastCountedAt ? fmtWhen(c.lastCountedAt) + (c.lastCountedBy ? ' by ' + c.lastCountedBy : '') : 'never')), field('What are you recording?', modeSel), hold);
   draw();
   modal('Adjust ' + c.name, body, async () => {
-    if (modeSel.value === 'count') {
+    if (modeSel.value === 'transfer') {
+      const q = +tQty.value || 0;
+      if (q <= 0) throw new Error('Enter a quantity greater than 0.');
+      await api('POST', '/consumables/' + c.id + '/transfer', { fromLocation: fromSel.value, toLocation: toSel.value, qty: q, reason: tWhy.value });
+      toast('Moved ' + fmt(q, 2) + ' ' + c.unit + ' from ' + fromSel.value + ' to ' + toSel.value);
+    } else if (modeSel.value === 'count') {
       const n = counted();
       if (n == null || Number.isNaN(n)) throw new Error('Enter the quantity you counted.');
-      const r = await api('POST', '/consumables/' + c.id + '/count', { counted: n, reason: reasonSel.value, note: note.value });
-      toast(r.delta === 0 ? 'Counted: no difference' : 'Stock corrected by ' + (r.delta > 0 ? '+' : '') + fmt(r.delta, 2) + ' ' + c.unit);
+      const r = await api('POST', '/consumables/' + c.id + '/count', { counted: n, reason: reasonSel.value, note: note.value, location: locSel.value });
+      toast(r.delta === 0 ? 'Counted: no difference' : 'Stock at ' + r.location + ' corrected by ' + (r.delta > 0 ? '+' : '') + fmt(r.delta, 2) + ' ' + c.unit);
     } else {
       const q = +amt.value || 0;
       if (q <= 0) throw new Error('Enter a quantity greater than 0.');
-      await api('POST', '/consumables/' + c.id + '/adjust', { delta: -q, reason: why.value || 'Used' });
+      await api('POST', '/consumables/' + c.id + '/adjust', { delta: -q, reason: why.value || 'Used', location: locSel.value });
       toast('Stock updated');
     }
     render();
@@ -7367,7 +7437,7 @@ async function receiveStock(c) {
   const packaging = c.isContainer;
   const inp = (attrs, v) => el('input', Object.assign({}, attrs || {}, v != null ? { value: v } : {}));
   c = Object.assign({}, c, { suppliers: ((await api('GET', '/consumables/' + c.id + '/suppliers')).suppliers) || [] });
-  const supPick = supplierPicker(c, last && last.supplier || ''), rec = inp({ type: 'date' }, today);
+  const supPick = supplierPicker(c, last && last.supplier || ''), rec = inp({ type: 'date' }, today), recLoc = stockLocationSelect(c);
   const inv = inp({ placeholder: 'supplier invoice number' }), invDate = inp({ type: 'date' }), po = inp({ placeholder: 'your PO number' }), ord = inp({ placeholder: 'supplier order / sales order' });
   const doc = inp({ placeholder: 'bill of lading / packing slip / PRO' }), car = inp({ placeholder: 'carrier' }), ship = inp({ type: 'date' });
   const code = inp({ placeholder: 'supplier product code (optional)' }, last && last.supplierItemCode || '');
@@ -7481,7 +7551,7 @@ async function receiveStock(c) {
       el('div', { class: 'form-row' }, field('Invoice or delivery document (PDF, JPG or PNG)', readFile), el('div', { class: 'field' }, el('label', {}, ' '), readBtn)),
       readStatus, readWarn, linePick, readSaid),
     el('h4', { style: 'margin:0 0 4px' }, 'Delivery'),
-    el('div', { class: 'form-row' }, field('Supplier', supPick.node), field('Received date', rec)),
+    el('div', { class: 'form-row' }, field('Supplier', supPick.node), field('Received date', rec), field('Put away at', recLoc)),
     el('div', { class: 'form-row' }, field('Invoice number', inv), field('Invoice date', invDate)),
     el('div', { class: 'form-row' }, field('PO number', po), field('Supplier order number', ord)),
     el('div', { class: 'form-row' }, field('Delivery document no.', doc), field('Carrier', car), field('Ship date', ship)),
@@ -7508,7 +7578,7 @@ async function receiveStock(c) {
     const supplier = await supPick.resolve();
     const r = await api('POST', '/consumables/' + c.id + '/receive', { supplier, receivedDate: rec.value, invoiceNo: inv.value, invoiceDate: invDate.value, poNumber: po.value, orderNo: ord.value,
       deliveryDoc: doc.value, carrier: car.value, shipDate: ship.value, arrivalCondition: cond.value, conditionNote: condNote.value, notes: nt.value, lines,
-      currency: cur.value, freight: frt.value, tax: tax.value, invoiceTotal: tot.value, readId });
+      currency: cur.value, freight: frt.value, tax: tax.value, invoiceTotal: tot.value, readId, location: recLoc.value });
     let msg = 'Received as ' + (r.lots.length > 1 ? r.lots.length + ' lots' : 'lot ' + r.lot.lotCode);
     if (files.files.length) {
       try { await uploadReceiptDocs(r.receiptId, [...files.files], kind.value); msg += ' with ' + files.files.length + ' document' + (files.files.length === 1 ? '' : 's'); }
@@ -7842,11 +7912,12 @@ function consumableHistoryTable(log) {
   // Same "~10 rows then scroll" pattern as the Feedstock Stability log.
   return el('div', { class: 'tablewrap stability-log-scroll', style: 'margin-top:6px' },
     el('table', {},
-      el('thead', {}, el('tr', {}, el('th', {}, 'When'), el('th', { class: 'num' }, 'Change'),
+      el('thead', {}, el('tr', {}, el('th', {}, 'When'), el('th', { class: 'num' }, 'Change'), el('th', {}, 'Location'),
         el('th', {}, 'Reason'), el('th', {}, 'Reference'), el('th', {}, 'By'))),
       el('tbody', {}, ...log.map(r => el('tr', {},
         el('td', { class: 'muted' }, fmtWhen(r.createdAt)),
         el('td', { class: 'num' }, el('b', {}, (r.delta > 0 ? '+' : '') + fmt(r.delta, r.delta % 1 ? 2 : 0))),
+        el('td', {}, r.location || '—'),
         el('td', {}, r.reason || '—'),
         el('td', { class: 'muted' }, r.ref || '—'),
         el('td', {}, r.userName || '—'))))));
@@ -10490,6 +10561,7 @@ async function pageAdmin(v) {
   await drawAdminDestinations(v);
   await drawAdminLossCauses(v);
   await drawAdminSampleContainers(v);
+  await drawAdminLocations(v);
   await drawAdminGradeRules(v);
 }
 // KW-100: where product is sold, and whether heavy-metals results are needed before it ships there. A customer points at one (Customers > Edit); product that is only

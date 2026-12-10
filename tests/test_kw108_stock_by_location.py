@@ -1,0 +1,202 @@
+﻿"""KW-108: stock of one inventory item held at more than one location.
+
+Decision N. Wrana 2026-12-10 (Open Decisions): an on-hand balance per location on the item (`consumable_stock`; `consumables.on_hand` stays the
+total = the sum), lots stay item-wide; production runs, CIP and pre-processing draw from ONE processing site (a flag on the location list, Port Edward
+Facility to start) and emptied IBCs return there; the location list is kept by an administrator and every change is logged.
+
+* Receive, used outside production, count and the bulk update name a location (default the item's home location); a transfer moves stock between two
+  locations with two ledger lines (who, when, why) and leaves the total and the lots unchanged.
+* A location may go negative (stock never blocks a run).
+* At upgrade every item's existing stock is placed at its old location text (else the processing site) without changing a total.
+"""
+import pytest
+
+from factories import finished_run, sql
+from harness import Server
+
+PE, PA = "Port Edward Facility", "Port Alberni"
+
+
+@pytest.fixture(scope="module")
+def srv():
+    with Server() as s:
+        yield s
+
+
+@pytest.fixture(scope="module")
+def admin(srv):
+    a = srv.admin_client()
+    r = a.post("/api/locations", {"name": PA})
+    assert r.ok or r.status == 409, r.text
+    return a
+
+
+@pytest.fixture(scope="module")
+def plain(srv):
+    return srv.make_user(role="user")[0]
+
+
+def item(client, name):
+    return next(c for c in client.get("/api/consumables").json["consumables"] if c["name"] == name)
+
+
+def at(client, name, loc):
+    return {s["location"]: s["onHand"] for s in item(client, name)["stock"]}.get(loc, 0)
+
+
+def balanced(srv):
+    """Every item's total equals the sum of its locations."""
+    return sql(srv, "SELECT c.name FROM consumables c LEFT JOIN consumable_stock s ON s.consumable_id=c.id GROUP BY c.id"
+                    " HAVING ABS(c.on_hand - COALESCE(SUM(s.on_hand),0)) > 1e-6") == []
+
+
+# ---- the location list ----
+def test_a_new_database_has_port_edward_as_the_processing_site_and_every_total_is_placed(srv, admin):
+    ref = admin.get("/api/refdata").json
+    assert ref["processingLocation"] == PE
+    assert [l["name"] for l in ref["stockLocations"] if l["processing"]] == [PE]
+    assert balanced(srv)
+
+
+def test_only_an_administrator_changes_the_list_and_every_change_is_logged(srv, admin, plain):
+    assert plain.post("/api/locations", {"name": "Somewhere"}).status == 403
+    assert plain.get("/api/locations").ok                                                      # everyone reads it
+    assert admin.post("/api/locations", {"name": "port alberni"}).status == 409                # one name, ignoring case
+    assert admin.post("/api/locations", {"name": "Spare yard"}).ok
+    assert admin.put("/api/locations", {"name": PE, "active": False}).status == 409             # the processing site stays in use
+    assert admin.put("/api/locations", {"name": PE, "processing": False}).status == 400         # there is always one
+    assert admin.put("/api/locations", {"name": "Spare yard", "active": False}).ok
+    c = item(admin, "Citric Acid")
+    r = admin.post("/api/consumables/%d/adjust" % c["id"], {"delta": 1, "reason": "x", "location": "Spare yard"})
+    assert r.status == 400 and "not an active location" in r.text                               # a location switched off cannot take stock
+    log = admin.get("/api/locations/log").json["log"]
+    assert ("Spare yard", "Added") in {(l["key"], l["field"]) for l in log}
+    assert ("Spare yard", "In use", "yes", "no") in {(l["key"], l["field"], l["old"], l["new"]) for l in log}
+    assert plain.get("/api/locations/log").status == 403
+
+
+# ---- PKG-003: 72 at Port Edward, 188 at Port Alberni ----
+def test_one_item_shows_its_stock_at_each_location_and_the_total(srv, admin):
+    c = item(admin, "Used 1,000 L IBC Tote")
+    for loc, want in ((PE, 72), (PA, 188)):
+        have = at(admin, c["name"], loc)
+        if have != want:
+            assert admin.post("/api/consumables/%d/count" % c["id"], {"counted": want, "reason": "Stocktake correction", "location": loc}).ok
+    c = item(admin, "Used 1,000 L IBC Tote")
+    assert {s["location"]: s["onHand"] for s in c["stock"]} == {PE: 72, PA: 188}
+    assert c["onHand"] == 260
+    lines = sql(srv, "SELECT location, reason FROM consumable_txns WHERE consumable_id=? AND reason LIKE 'Stocktake%%' ORDER BY id DESC LIMIT 2", (c["id"],))
+    assert {l[0] for l in lines} == {PE, PA}                                                   # each count names its location
+
+
+def test_a_count_is_judged_against_that_location_only(srv, admin):
+    c = item(admin, "Citric Acid")
+    assert admin.post("/api/consumables/%d/adjust" % c["id"], {"delta": 30, "reason": "found", "location": PA}).ok
+    pe_before, total_before = at(admin, c["name"], PE), item(admin, c["name"])["onHand"]
+    r = admin.post("/api/consumables/%d/count" % c["id"], {"counted": 25, "reason": "Stocktake correction", "location": PA}).json
+    assert (r["previous"], r["delta"], r["location"]) == (30, -5, PA)
+    assert at(admin, c["name"], PE) == pe_before and item(admin, c["name"])["onHand"] == round(total_before - 5, 6)
+
+
+# ---- transfers ----
+def test_a_transfer_moves_stock_keeps_the_total_and_records_who_when_and_why(srv, admin):
+    c = item(admin, "Used 1,000 L IBC Tote")
+    before = c["onHand"]
+    url = "/api/consumables/%d/transfer" % c["id"]
+    assert admin.post(url, {"fromLocation": PA, "toLocation": PA, "qty": 1, "reason": "same"}).status == 400
+    assert admin.post(url, {"fromLocation": PA, "toLocation": PE, "qty": 1, "reason": ""}).status == 400
+    assert admin.post(url, {"fromLocation": PA, "toLocation": PE, "qty": 0, "reason": "trucked"}).status == 400
+    assert admin.post(url, {"fromLocation": PA, "toLocation": PE, "qty": 1.5, "reason": "trucked"}).status == 400     # a container moves in whole units
+    assert admin.post(url, {"fromLocation": PA, "toLocation": "Nowhere", "qty": 1, "reason": "trucked"}).status == 400
+    r = admin.post(url, {"fromLocation": PA, "toLocation": PE, "qty": 20, "reason": "trucked to Port Edward"})
+    assert r.ok, r.text
+    assert r.json["onHand"] == before
+    assert {s["location"]: s["onHand"] for s in r.json["stock"]} == {PE: 92, PA: 168}
+    lines = sql(srv, "SELECT delta, location, reason, user_name FROM consumable_txns WHERE consumable_id=? ORDER BY id DESC LIMIT 2", (c["id"],))
+    assert sorted((l[0], l[1]) for l in lines) == [(-20, PA), (20, PE)]
+    assert all("trucked to Port Edward" in l[2] and l[3] for l in lines)
+    hist = admin.get("/api/consumables/%d/history" % c["id"]).json["history"]
+    assert {h["location"] for h in hist[:2]} == {PA, PE}
+
+
+def test_a_transfer_leaves_the_lots_alone(srv, admin):
+    c = item(admin, "Potassium Sorbate")
+    lot = admin.post("/api/consumables/%d/receive" % c["id"], {"location": PA, "lines": [{"qty": 10, "supplierLot": "KS-108"}]})
+    assert lot.ok, lot.text
+    assert at(admin, c["name"], PA) == 10                                                     # received where it was put away
+    lid = lot.json["lot"]["id"]
+    uses = sql(srv, "SELECT COUNT(*) FROM lot_uses")[0][0]
+    assert admin.post("/api/consumables/%d/transfer" % c["id"], {"fromLocation": PA, "toLocation": PE, "qty": 4, "reason": "for the next run"}).ok
+    assert sql(srv, "SELECT qty_remaining FROM consumable_lots WHERE id=?", (lid,))[0][0] == 10
+    assert sql(srv, "SELECT COUNT(*) FROM lot_uses")[0][0] == uses
+
+
+# ---- production draws from the processing site ----
+def test_a_run_and_cip_use_the_processing_site_and_a_location_may_go_negative(srv, admin):
+    rid = finished_run(admin)
+    lot = sql(srv, "SELECT processing_lot FROM production_runs WHERE id=?", (rid,))[0][0]
+    locs = {r[0] for r in sql(srv, "SELECT location FROM consumable_txns WHERE ref=?", (lot,))}
+    assert locs == {PE}                                                                        # reagents, packaging and the emptied IBCs
+    cip = item(admin, "CIP Caustic")
+    r = admin.post("/api/cip", {"startedAt": "2026-06-01T08:00", "equipment": "Tank 5A", "chemicals": [{"consumableId": cip["id"], "qty": 4}]})
+    assert r.ok, r.text
+    assert sql(srv, "SELECT location FROM consumable_txns WHERE consumable_id=? ORDER BY id DESC LIMIT 1", (cip["id"],))[0][0] == PE
+    # move the processing site: the next run draws at Port Alberni, which goes negative without blocking anything
+    assert admin.put("/api/locations", {"name": PA, "processing": True}).ok
+    try:
+        rid2 = finished_run(admin)
+        lot2 = sql(srv, "SELECT processing_lot FROM production_runs WHERE id=?", (rid2,))[0][0]
+        assert {r[0] for r in sql(srv, "SELECT location FROM consumable_txns WHERE ref=?", (lot2,))} == {PA}
+        new_ibc = item(admin, "New 1,000 L IBC Tote")
+        assert at(admin, new_ibc["name"], PA) < 0                                                # negative at a location: allowed
+        assert item(admin, "New 1,000 L IBC Tote")["onHand"] == sum(s["onHand"] for s in new_ibc["stock"])
+    finally:
+        assert admin.put("/api/locations", {"name": PE, "processing": True}).ok
+    assert balanced(srv)
+    assert [i for i in admin.get("/api/integrity").json["issues"] if i["area"] == "Stock by location"] == []
+
+
+def test_the_bulk_update_sets_one_location_when_the_file_names_it(srv, admin):
+    c = item(admin, "Sodium Benzoate")
+    pe = at(admin, c["name"], PE)
+    r = admin.post("/api/consumables/bulk", {"csvText": "name,onHand,location\nSodium Benzoate,7,%s\n" % PA})
+    assert r.ok, r.text
+    assert at(admin, c["name"], PA) == 7 and at(admin, c["name"], PE) == pe
+    assert admin.post("/api/consumables/bulk", {"csvText": "name,onHand,location\nSodium Benzoate,7,Nowhere\n"}).status == 400
+
+
+def test_the_integrity_check_reports_a_total_that_the_locations_do_not_hold(srv, admin):
+    c = item(admin, "CIP Acid")
+    sql(srv, "UPDATE consumables SET on_hand=on_hand+3 WHERE id=?", (c["id"],))
+    try:
+        issues = [i for i in admin.get("/api/integrity").json["issues"] if i["area"] == "Stock by location"]
+        assert len(issues) == 1 and "CIP Acid" in issues[0]["message"]
+    finally:
+        sql(srv, "UPDATE consumables SET on_hand=on_hand-3 WHERE id=?", (c["id"],))
+
+
+# ---- an existing database ----
+def test_an_older_database_gets_its_stock_placed_once_without_changing_a_total():
+    with Server() as s:
+        a = s.admin_client()
+        assert a.post("/api/consumables/%d/adjust" % item(a, "Citric Acid")["id"], {"delta": 12.5, "reason": "x"}).ok
+        # as a database from before KW-108: no balances, no location on the ledger, one item with an old location text
+        sql(s, "DELETE FROM consumable_stock")
+        sql(s, "UPDATE consumable_txns SET location=NULL")
+        sql(s, "UPDATE locations SET is_processing=0")
+        sql(s, "UPDATE consumables SET location='Glenwood Warehouse' WHERE name='Citric Acid'")
+        sql(s, "DELETE FROM app_flags WHERE key='migrated_stock_by_location_kw108'")
+        totals = dict(sql(s, "SELECT name, on_hand FROM consumables"))
+        sql(s, "DELETE FROM config_log WHERE key='kw108_stock'")                                  # the line the new database wrote at its first start
+        s.restart()
+        assert dict(sql(s, "SELECT name, on_hand FROM consumables")) == totals                     # no total moves
+        assert balanced(s)
+        a = s.admin_client()
+        assert {x["location"]: x["onHand"] for x in item(a, "Citric Acid")["stock"]} == {"Glenwood Warehouse": totals["Citric Acid"]}
+        held_elsewhere = [n for n, q in totals.items() if q and n != "Citric Acid"]
+        assert held_elsewhere and all(at(a, n, PE) == totals[n] for n in held_elsewhere)          # no location text: the processing site
+        log = sql(s, "SELECT new_value FROM config_log WHERE area='location' AND key='kw108_stock'")
+        assert len(log) == 1 and "Citric Acid" in log[0][0]
+        s.restart()                                                                            # once only
+        assert len(sql(s, "SELECT 1 FROM config_log WHERE key='kw108_stock'")) == 1
+        assert dict(sql(s, "SELECT name, on_hand FROM consumables")) == totals

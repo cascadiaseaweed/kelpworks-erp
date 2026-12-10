@@ -122,6 +122,19 @@ for `main` so a red run blocks the merge.
   **Products with no SKU yet** (`fg_skus.uses_labels = 0`: Sugar Kelp Extract `SACC-LKE` and Macrocystis Kelp Extract `MACRO-LKE`, both ordinary active products listed in the SKU table of `migrate()`): the flag now only marks the
   KW-32 products whose SKU is assigned when they ship (`_sku_uses_labels` = "may be assigned"). The SKU list in `migrate()` is reference data re-applied at every start (name, targets, `active`, `uses_labels`):
   change a product there, not in the database. Tests: `tests/test_sku_labels.py`.
+- **Stock by location** (KW-108; tests in `tests/test_kw108_stock_by_location.py`; decision N. Wrana 2026-12-10 on Open Decisions). `consumable_stock (consumable_id, location, on_hand)` holds an item's stock at each location;
+  `consumables.on_hand` stays the TOTAL and always equals the sum (both are changed ONLY by `_consume`, which now takes `location=` and writes it on the ledger line, `consumable_txns.location`, NULL = before KW-108). Lots stay
+  item-wide (lot trace and recall unchanged). **Default location = the processing site** (`processing_location`: the one `locations.is_processing = 1` row, Port Edward Facility to start; a flag on the list, not a Calculations setting,
+  because settings are numbers): production runs, CIP, pre-processing, emptied IBCs, disposals and integrity repairs pass no location, so they use it. Receive (`location` in the body, "Put away at"), Adjust > Count (judged against THAT
+  location's balance) and Adjust > Used name a location (`_stock_location`: an ACTIVE location on the list, else 400; blank = `home_location` = the item's own `location` text when it is an active location, else the processing site);
+  the bulk CSV's optional `location` column sets that location's balance (without it the total, difference at the home location); a receipt correction (KW-91) moves stock where the lot was received. **Transfer**
+  (`POST /api/consumables/<id>/transfer {fromLocation, toLocation, qty, reason}`, `_transfer_stock`, anyone, Adjust > Transfer): two ledger lines ("Transfer to X: reason" / "Transfer from Y: reason", `to_lots=False`), total and lots
+  unchanged; containers move in whole units. A location may go negative (stock never blocks). **Location list** = the existing `locations` table (shared with totes / FG, whose location stays free text) + `active` / `is_processing`: `GET /api/locations`
+  (everyone), `POST` / `PUT /api/locations {name, active?, processing?}` and `GET /api/locations/log` (administrator; `config_log` area `location`); never deleted or renamed; the processing site cannot be switched off and is moved, not cleared;
+  Admin > Locations (`drawAdminLocations`); `refdata.stockLocations` / `processingLocation`. **Upgrade / new items**: `ensure_stock_locations` (after `seed()`) makes sure a processing site exists and places every item whose total is not at any location at its
+  old location text (else the processing site) -- the first time once (`run_once("stock_by_location_kw108")`, a `config_log` line key `kw108_stock`), then quietly at each start; an item created with an opening quantity is placed at once
+  (`place_unplaced_stock`). No total moves. The integrity check warns "Stock by location" when a total is not the sum. UI: Inventory Items' "Stock by location" column (`stockLocationsCell`), Receive's "Put away at",
+  Adjust's location and Transfer, the ledger's Location column; the monthly report's "by location" reads the balances. `consumable_stock` is CLEAR in the clean-backup tool.
 - **Stock never blocks a run.** Every consumable deduction in a production run (reagents, packaging,
   and Pre-Processing pack-out via `_adjust_container_stock`) just lets `on_hand` go negative (the item shows LOW); nothing raises "Not
   enough ... on hand". **Sample Point defaults** (`_sample_point_defaults`, applied when the description/type is changed, never over a
