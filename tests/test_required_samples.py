@@ -42,11 +42,11 @@ def test_the_default_samples_start_as_required_with_their_default_quantity(srv, 
 def test_a_required_sample_cannot_be_removed_and_nothing_is_refunded(srv, admin):
     rid = new_draft(admin)
     sp = [p for p in points(admin, rid) if p["description"] == "Retention"][0]
-    before = sql(srv, "SELECT on_hand FROM consumables WHERE name='50 mL falcon tube'")
+    before = sql(srv, "SELECT COUNT(*) FROM consumable_txns")                                  # KW-107: sample containers are not stock; nothing moves
     r = admin.delete(url(rid, sp["id"]))
     assert r.status == 409 and "required" in r.text
     assert sp["id"] in [p["id"] for p in points(admin, rid)]
-    assert sql(srv, "SELECT on_hand FROM consumables WHERE name='50 mL falcon tube'") == before
+    assert sql(srv, "SELECT COUNT(*) FROM consumable_txns") == before
 
 
 def test_a_required_sample_keeps_its_type_and_description_and_a_minimum_quantity(srv, admin):
