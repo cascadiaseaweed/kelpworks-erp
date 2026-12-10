@@ -1,4 +1,4 @@
-﻿:root {
+:root {
   --teal: #2A9F91;
   --teal-dark: #15564F;
   --teal-darker: #0f3f3a;
@@ -117,7 +117,7 @@ input, select, textarea {
   font-size: 14px; background: var(--bg-ffffff); color: var(--ink); font-family: inherit;
 }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--teal); border-color: var(--teal); }
-/* Unit hints (e.g. "kg", "%") shown as placeholder guidance in QC value fields â€”
+/* Unit hints (e.g. "kg", "%") shown as placeholder guidance in QC value fields —
    grey + italic, and native placeholder behavior already clears it on input. */
 input::placeholder, textarea::placeholder { font-style: italic; color: var(--muted); }
 button {
@@ -173,7 +173,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .topbar .who button { background: rgba(255,255,255,.15); padding: 6px 10px; font-size: 12px; }
 
 /* Below this width, logo + title + account menu leave no room for the tabs
-   on a shared row (flex squeezes .tabs to 0) â€” give the nav its own
+   on a shared row (flex squeezes .tabs to 0) — give the nav its own
    full-width row instead so every link stays visible and tappable. */
 @media (max-width: 900px) {
   .topbar { padding: 8px 14px 0; }
@@ -228,7 +228,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .tablewrap {
   overflow-x: auto; background: var(--card); border-radius: 14px; box-shadow: var(--shadow); border:1px solid var(--line);
   /* Wide tables (many columns) need a horizontal scrollbar that's obviously
-     there â€” the OS/browser default overlay scrollbar is easy to miss. */
+     there — the OS/browser default overlay scrollbar is easy to miss. */
   scrollbar-width: thin; scrollbar-color: var(--teal) var(--bg-eef3f2);
 }
 .tablewrap::-webkit-scrollbar { height: 11px; }
@@ -256,20 +256,20 @@ td.ctr, th.ctr { text-align: center; }
 /* Sortable column headers (click to sort asc/desc) */
 th.sortable { cursor: pointer; user-select: none; }
 th.sortable:hover { background: var(--bg-e2ece9); }
-/* Per-column filter row sits right under the header row â€” not sticky itself
+/* Per-column filter row sits right under the header row — not sticky itself
    (avoids overlapping the sticky header row above it), lighter styling so
    it reads as a toolbar rather than a second header. */
 .filter-row th { position: static; background: var(--bg-ffffff); padding: 6px 8px; font-weight: 400; }
 .filter-row th input, .filter-row th select { font-size: 12px; padding: 5px 7px; }
 /* Pins the last column (row actions) to the right edge of the scroll area so
    it's always reachable without having to scroll all the way across a wide
-   table â€” otherwise buttons like Delete can end up scrolled out of view. */
+   table — otherwise buttons like Delete can end up scrolled out of view. */
 .tablewrap.sticky-actions th:last-child, .tablewrap.sticky-actions td:last-child {
   position: sticky; right: 0; background: var(--card); box-shadow: -6px 0 6px -6px rgba(0,0,0,.12);
 }
 .tablewrap.sticky-actions th:last-child { background: var(--bg-eef3f2); }
 .tablewrap.sticky-actions .filter-row th:last-child { background: var(--bg-ffffff); }
-/* This page's rows can carry up to 4 action buttons â€” wrapping them 2-per-row
+/* This page's rows can carry up to 4 action buttons — wrapping them 2-per-row
    keeps the sticky actions column narrow so fewer data columns get covered by it. */
 .sticky-actions .row-actions { display: grid; grid-template-columns: repeat(2, auto); gap: 3px; justify-content: start; }
 .sticky-actions .row-actions button { padding: 3px 7px; font-size: 11.5px; }
@@ -361,7 +361,7 @@ th.sortable:hover { background: var(--bg-e2ece9); }
   .qc-row-label { flex-basis: 100%; }
 }
 
-/* Checkbox-panel dropdown (buildMultiSelectDropdown â€” Operators, Odour, etc.):
+/* Checkbox-panel dropdown (buildMultiSelectDropdown — Operators, Odour, etc.):
    a button that opens a floating list of checkboxes plus a free-text "Other"
    field. Native <select> can't host checkboxes, hence the custom button+panel. */
 .qc-loc-select { position: relative; }
@@ -405,8 +405,8 @@ th.sortable:hover { background: var(--bg-e2ece9); }
   list-style: none; display: flex; align-items: center; gap: 8px;
 }
 .accordion > summary::-webkit-details-marker { display: none; }
-.accordion > summary::before { content: 'â–¸'; font-size: 11px; color: var(--muted); }
-.accordion[open] > summary::before { content: 'â–¾'; }
+.accordion > summary::before { content: '▸'; font-size: 11px; color: var(--muted); }
+.accordion[open] > summary::before { content: '▾'; }
 .accordion-body { padding: 2px 2px 16px; }
 .accordion-body .form-row { margin-bottom: 8px; }
 
@@ -551,7 +551,7 @@ tr.set-changed-row td.set-val input { border-color: var(--warn); }
 @media (max-width: 600px) { .form-row-3 { grid-template-columns: 1fr; } }
 
 /* Small round icon buttons for adding/removing a row from a repeatable
-   table (Sample Point), instead of the "+ Add â€¦" / "Remove" text-button
+   table (Sample Point), instead of the "+ Add …" / "Remove" text-button
    pattern used elsewhere -- this table's rows are compact enough that a
    full-width text button per row would be visually heavy. */
 .icon-btn {
@@ -783,8 +783,8 @@ td.note-wrap { white-space: normal; min-width: 220px; overflow-wrap: anywhere; }
 .run-row { background: var(--card); border: 1px solid var(--line); border-radius: 12px; margin: 0 0 8px; box-shadow: var(--shadow); }
 .run-row > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; padding: 10px 14px; cursor: pointer; list-style: none; font-size: 13.5px; }
 .run-row > summary::-webkit-details-marker { display: none; }
-.run-row > summary::before { content: 'â–¸'; color: var(--muted); width: 12px; flex: none; }
-.run-row[open] > summary::before { content: 'â–¾'; }
+.run-row > summary::before { content: '▸'; color: var(--muted); width: 12px; flex: none; }
+.run-row[open] > summary::before { content: '▾'; }
 .run-row[open] > summary { border-bottom: 1px solid var(--line); }
 .run-row > summary:hover { background: var(--bg-f6faf9); border-radius: 12px; }
 .rr-lot { font-weight: 600; min-width: 170px; }
@@ -798,8 +798,8 @@ td.note-wrap { white-space: normal; min-width: 220px; overflow-wrap: anywhere; }
 .notes-panel { border-left: 4px solid var(--warn); background: rgba(217,164,0,.10); padding: 8px 12px; margin: 8px 0; border-radius: 4px; }
 .notes-panel > summary { cursor: pointer; font-size: 13px; list-style: none; }
 .notes-panel > summary::-webkit-details-marker { display: none; }
-.notes-panel > summary::before { content: 'â–¸ '; color: var(--muted); }
-.notes-panel[open] > summary::before { content: 'â–¾ '; }
+.notes-panel > summary::before { content: '▸ '; color: var(--muted); }
+.notes-panel[open] > summary::before { content: '▾ '; }
 .notes-panel[open] .np-preview { display: none; }
 .np-preview { font-weight: normal; font-size: 12.5px; }
 .np-item { margin: 6px 0 3px; font-size: 13px; }

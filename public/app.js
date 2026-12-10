@@ -2876,7 +2876,7 @@ function buildQualityCheckBox(subtitle, values, opts) {
 // Homogenization for the same reason -- the generic field-list renderer
 // can't do custom defaults/placeholders or a QC Check card.
 const EXTRACTION_BYPASS_DEFAULT = 'Extraction not optimized';      // same text as the server's default reason
-function buildExtractionSection(getRunId, values, onSaved) {
+function buildExtractionSection(getRunId, values, onSaved, homogenizationQc) {
   values = values || {};
   const startedAt = el('input', { type: 'datetime-local', value: values.startedAt || '' });
   const amplitudeInp = el('input', { inputmode: 'decimal', placeholder: 'Amplitude (%)' }); attachNumericMask(amplitudeInp, 2);
@@ -2913,8 +2913,12 @@ function buildExtractionSection(getRunId, values, onSaved) {
     return (d && d.stages && d.stages.homogenization) || {};
   }
   async function drawRelinked() {
+    // The Homogenization section's values AS THEY ARE ON SCREEN (typed, not yet saved, included): shown at once. Only a caller without that
+    // section falls back to the saved values, which means fetching the run list (slow on a server with many runs).
     let h = {};
-    try { h = await latestHomogenization(await getRunId()); } catch (e) { /* the run is not saved yet: nothing to show */ }
+    const onScreen = homogenizationQc ? homogenizationQc() : null;
+    if (onScreen) h = onScreen;
+    else { try { h = await latestHomogenization(await getRunId()); } catch (e) { /* the run is not saved yet: nothing to show */ } }
     const row = (label, v, d, unit) => [label, v != null ? fmt(v, d) + (unit ? ' ' + unit : '') : '—'];
     relinkBox.replaceChildren(el('div', { class: 'qc-check-title' }, 'QC Check'), el('div', { class: 'qc-check-subtitle' }, 'Extraction Performance'),
       el('div', { class: 'help' }, 'Extraction was bypassed, so these are the Homogenization → Lot characterization readings (read-only). Change them in Homogenization.'),
@@ -2985,6 +2989,7 @@ function buildExtractionSection(getRunId, values, onSaved) {
   section.addEventListener('toggle', () => { if (section.open && bypassOn()) drawRelinked(); });      // pick up Homogenization changes made since
   refreshBypass();
   section.kwQc = () => ({ bypassed: bypassOn(), values: qcCheck.getPayload() });          // KW-104: Separation's Filtrate characterization starts from these
+  section.kwRelink = () => { if (bypassOn()) drawRelinked(); };                            // Homogenization saved: show its new readings
   return section;
 }
 // Separation: "Start Conditions" groups the stage's process parameters
@@ -4987,13 +4992,13 @@ async function openRun(draftSummary, opts) {
   const stages = draft?.stages || {};
   let separationSectionRef;                       // KW-104: Extraction / Homogenization tell Separation to pre-fill its Filtrate characterization
   const homogenizationSection =
-    buildHomogenizationSection(ensureRunId, stages.homogenization, draft?.samplePoints || [], draft?.processingLot, () => separationSectionRef?.kwPrefill());
+    buildHomogenizationSection(ensureRunId, stages.homogenization, draft?.samplePoints || [], draft?.processingLot, () => { separationSectionRef?.kwPrefill(); extractionSection?.kwRelink(); });
   // Extraction's Save needs to tell Pasteurization to refresh its mirrored
   // TDS display right away -- pasteurizationSection doesn't exist yet at
   // this point, so the callback looks it up lazily (it's only actually
   // invoked later, after Save is clicked, by which time it's assigned below).
   let pasteurizationSectionRef;
-  const extractionSection = buildExtractionSection(ensureRunId, stages.extraction, () => separationSectionRef?.kwPrefill());
+  const extractionSection = buildExtractionSection(ensureRunId, stages.extraction, () => separationSectionRef?.kwPrefill(), () => homogenizationSection.kwQc());
   const separationSection =
     buildSeparationSection(ensureRunId, stages.separation, draft?.samplePoints || [], draft?.processingLot,
       () => pasteurizationSectionRef?.refreshTds(), true, () => separationQcSource(extractionSection, homogenizationSection));
@@ -5285,11 +5290,11 @@ async function openProcessLog(run, section) {
   const getRunId = async () => run.id;
   let separationSectionRef;                       // KW-104 (see openRun)
   const homogenizationSection =
-    buildHomogenizationSection(getRunId, stages.homogenization, run.samplePoints || [], run.processingLot, () => separationSectionRef?.kwPrefill());
+    buildHomogenizationSection(getRunId, stages.homogenization, run.samplePoints || [], run.processingLot, () => { separationSectionRef?.kwPrefill(); extractionSection?.kwRelink(); });
   // See openRun's identical comment: extractionSection's Save needs to poke
   // pasteurizationSection, which isn't built yet at this point.
   let pasteurizationSectionRef;
-  const extractionSection = buildExtractionSection(getRunId, stages.extraction, () => separationSectionRef?.kwPrefill());
+  const extractionSection = buildExtractionSection(getRunId, stages.extraction, () => separationSectionRef?.kwPrefill(), () => homogenizationSection.kwQc());
   const separationSection =
     buildSeparationSection(getRunId, stages.separation, run.samplePoints || [], run.processingLot,
       () => pasteurizationSectionRef?.refreshTds(), !(run.progress && run.progress.separationV2 === false), () => separationQcSource(extractionSection, homogenizationSection));
@@ -6306,16 +6311,23 @@ async function drawAdminLocations(v) {
   v.append(el('div', { class: 'page-head', style: 'margin-top:28px' }, el('h2', {}, 'Locations'),
     el('div', { class: 'actions' }, el('button', { class: 'secondary', onclick: locationLog }, 'History'), el('button', { onclick: addLocation }, '+ Add location'))));
   v.append(el('div', { class: 'help', style: 'margin:-6px 0 8px' }, 'Where inventory items are kept. Each item shows its stock at every location and the total. Receiving, counting and “used outside production” choose a location; '
-    + 'production runs, CIP and pre-processing use the processing site. A location is never deleted: switch it off and it is no longer offered. Every change is logged.'));
+    + 'production runs, CIP and pre-processing use the processing site. Switch a location off and it is no longer offered anywhere (totes, finished goods, inventory); '
+    + 'a location that no record has ever named can be deleted. QAQC Hold is how a tote is put on hold, not a place: it is never offered for inventory stock. Every change is logged.'));
   const set = async (body, msg) => { await api('PUT', '/locations', body); State.ref = await api('GET', '/refdata'); toast(msg); render(); };
-  v.append(table(['Location', 'Items held', 'Status', ''], locations.map(l => [
-    el('span', {}, l.name, l.processing ? el('span', { class: 'badge pending_release', style: 'margin-left:6px' }, 'Processing site') : null), l.itemsHeld,
+  const del = async l => {
+    if (!confirm('Delete ' + l.name + ' from the location list? No tote, lot, item or stock record names it.')) return;
+    await api('POST', '/locations/delete', { name: l.name }); State.ref = await api('GET', '/refdata'); toast(l.name + ' deleted'); render();
+  };
+  v.append(table(['Location', 'Items held', 'Records naming it', 'Status', ''], locations.map(l => [
+    el('span', {}, l.name, l.processing ? el('span', { class: 'badge pending_release', style: 'margin-left:6px' }, 'Processing site') : null,
+      l.system ? el('span', { class: 'help', style: 'margin-left:6px' }, 'tote hold status, not for stock') : null), l.itemsHeld, l.records,
     l.active ? badge('on_hand', 'In use') : badge('disposed', 'Off'),
     rowActions([
-      l.processing ? null : ['Make processing site', () => { if (!confirm('Make ' + l.name + ' the processing site? Production runs, CIP and pre-processing will draw stock there from now on.')) return;
+      l.processing || !l.stock ? null : ['Make processing site', () => { if (!confirm('Make ' + l.name + ' the processing site? Production runs, CIP and pre-processing will draw stock there from now on.')) return;
         return set({ name: l.name, processing: true }, l.name + ' is now the processing site'); }],
-      l.processing ? null : [l.active ? 'Switch off' : 'Switch on', () => set({ name: l.name, active: !l.active }, l.name + (l.active ? ' switched off' : ' switched on'))],
-    ].filter(Boolean))]), [false, true, false, false]));
+      l.processing || l.system ? null : [l.active ? 'Switch off' : 'Switch on', () => set({ name: l.name, active: !l.active }, l.name + (l.active ? ' switched off' : ' switched on'))],
+      l.processing || l.system || l.records ? null : ['Delete', () => del(l)],
+    ].filter(Boolean))]), [false, true, true, false, false]));
 }
 function addLocation() {
   const name = el('input', { placeholder: 'e.g. Port Alberni' });
@@ -7050,7 +7062,7 @@ async function pageConsumables(v) {
 }
 // KW-108: stock of one item at several locations. The item's On hand is the total; each location keeps its own balance. Receive, count and "used outside production"
 // name a location (default the item's own); runs, CIP and pre-processing draw at the processing site (Admin > Locations).
-const activeStockLocations = () => ((State.ref && State.ref.stockLocations) || []).filter(l => l.active).map(l => l.name);
+const activeStockLocations = () => ((State.ref && State.ref.stockLocations) || []).filter(l => l.active && l.stock !== false).map(l => l.name);      // never QAQC Hold (a tote status)
 function stockLocationSelect(c, current) {
   const names = activeStockLocations();
   const pick = current || c.homeLocation || (State.ref && State.ref.processingLocation) || '';

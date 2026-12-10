@@ -1,4 +1,4 @@
-﻿"""KW-108: stock of one inventory item held at more than one location.
+"""KW-108: stock of one inventory item held at more than one location.
 
 Decision N. Wrana 2026-12-10 (Open Decisions): an on-hand balance per location on the item (`consumable_stock`; `consumables.on_hand` stays the
 total = the sum), lots stay item-wide; production runs, CIP and pre-processing draw from ONE processing site (a flag on the location list, Port Edward
@@ -73,6 +73,42 @@ def test_only_an_administrator_changes_the_list_and_every_change_is_logged(srv, 
     assert ("Spare yard", "Added") in {(l["key"], l["field"]) for l in log}
     assert ("Spare yard", "In use", "yes", "no") in {(l["key"], l["field"], l["old"], l["new"]) for l in log}
     assert plain.get("/api/locations/log").status == 403
+
+
+def test_a_switched_off_location_leaves_every_picker_and_an_unused_one_can_be_deleted(srv, admin, plain):
+    assert admin.post("/api/locations", {"name": "Old dock"}).ok
+    assert "Old dock" in admin.get("/api/refdata").json["locations"]                         # the tote / finished-goods pickers
+    assert admin.put("/api/locations", {"name": "Old dock", "active": False}).ok
+    assert "Old dock" not in admin.get("/api/refdata").json["locations"]                     # switched off: offered nowhere
+    assert plain.post("/api/locations/delete", {"name": "Old dock"}).status == 403
+    assert admin.post("/api/locations/delete", {"name": PE}).status == 409                     # the processing site
+    assert admin.post("/api/locations/delete", {"name": "Old dock"}).ok                        # nothing names it
+    assert "Old dock" not in [l["name"] for l in admin.get("/api/locations").json["locations"]]
+    assert ("Old dock", "Deleted") in {(l["key"], l["field"]) for l in admin.get("/api/locations/log").json["log"]}
+    # a location a record names is only switched off, never deleted
+    assert admin.post("/api/locations", {"name": "Busy yard"}).ok
+    c = item(admin, "Citric Acid")
+    assert admin.post("/api/consumables/%d/adjust" % c["id"], {"delta": 1, "reason": "x", "location": "Busy yard"}).ok
+    row = next(l for l in admin.get("/api/locations").json["locations"] if l["name"] == "Busy yard")
+    assert row["records"] >= 2                                                                  # the stock balance and the ledger line
+    r = admin.post("/api/locations/delete", {"name": "Busy yard"})
+    assert r.status == 409 and r.json.get("code") == "location_in_use"
+    assert admin.post("/api/locations/delete", {"name": "Nowhere"}).status == 404
+
+
+def test_qaqc_hold_is_a_tote_status_not_a_stock_location(srv, admin):
+    hold = next(l for l in admin.get("/api/locations").json["locations"] if l["name"] == "QAQC Hold")
+    assert hold["stock"] is False and hold["system"] is True
+    assert "QAQC Hold" in admin.get("/api/refdata").json["locations"]                         # totes are still put on hold there
+    c = item(admin, "Citric Acid")
+    for path, body in (("adjust", {"delta": 1, "reason": "x"}), ("count", {"counted": 5, "reason": "Stocktake correction"}),
+                       ("transfer", {"fromLocation": PE, "qty": 1, "reason": "test"})):
+        key = "toLocation" if path == "transfer" else "location"
+        r = admin.post("/api/consumables/%d/%s" % (c["id"], path), dict(body, **{key: "QAQC Hold"}))
+        assert r.status == 400 and "hold status" in r.text, (path, r.text)
+    assert admin.put("/api/locations", {"name": "QAQC Hold", "active": False}).status == 409
+    assert admin.put("/api/locations", {"name": "QAQC Hold", "processing": True}).status == 400
+    assert admin.post("/api/locations/delete", {"name": "QAQC Hold"}).status == 409
 
 
 # ---- PKG-003: 72 at Port Edward, 188 at Port Alberni ----

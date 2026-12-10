@@ -6144,11 +6144,32 @@ def processing_location(conn):
     return r["name"] if r else DEFAULT_PROCESSING_LOCATION
 
 
+def is_hold_location(name):
+    """QAQC Hold is on the location list only because moving a tote there is how a tote is put on hold (a status, not a place): it is never a
+    place where inventory stock is kept, never the processing site, and it cannot be switched off or deleted."""
+    return (name or "").strip().lower() == QAQC_HOLD_LOCATION.lower()
+
+
+def location_usage(conn):
+    """{location name in lower case: how many records name it}: every column called `location` in any table (totes, finished-goods lots, items,
+    runs, batches, stock balances, ledger lines ...) plus the move log's from / to. Read from the schema, so a table added later is counted too.
+    A location with a count is never deleted (only switched off)."""
+    used = {}
+    for t in [r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]:
+        if t == "locations":
+            continue
+        cols = [c["name"] for c in conn.execute("PRAGMA table_info(%s)" % t)]
+        for col in [c for c in cols if c == "location" or (t == "location_moves" and c in ("from_location", "to_location"))]:
+            for r in conn.execute("SELECT LOWER(TRIM(%s)) k, COUNT(*) n FROM %s WHERE %s IS NOT NULL AND TRIM(%s) != '' GROUP BY 1" % (col, t, col, col)):
+                used[r["k"]] = used.get(r["k"], 0) + r["n"]
+    return used
+
+
 def home_location(conn, item):
     """KW-108: where an item's stock is received / counted / adjusted unless another location is chosen: its own location when that is an
-    active location on the list, else the processing site."""
+    active location on the list (never QAQC Hold), else the processing site."""
     loc = (item["location"] or "").strip() if item else ""
-    if loc and conn.execute("SELECT 1 FROM locations WHERE name=? AND active=1", (loc,)).fetchone():
+    if loc and not is_hold_location(loc) and conn.execute("SELECT 1 FROM locations WHERE name=? AND active=1", (loc,)).fetchone():
         return loc
     return processing_location(conn)
 
@@ -6166,6 +6187,8 @@ def place_unplaced_stock(conn):
     placed = []
     for c in conn.execute("SELECT * FROM consumables WHERE ABS(on_hand) > 1e-9 AND id NOT IN (SELECT consumable_id FROM consumable_stock)").fetchall():
         loc = (c["location"] or "").strip()
+        if is_hold_location(loc):
+            loc = ""                                                  # QAQC Hold is not a place for stock: the processing site
         if loc:
             conn.execute("INSERT OR IGNORE INTO locations (name) VALUES (?)", (loc,))
         loc = loc or processing_location(conn)
@@ -9930,7 +9953,8 @@ class Handler(BaseHTTPRequestHandler):
                    for r in conn.execute("SELECT * FROM species ORDER BY code")]
         sites = [dict(code=r["code"], name=r["name"], active=bool(r["active"]))
                  for r in conn.execute("SELECT * FROM sites ORDER BY name")]
-        locations = [r["name"] for r in conn.execute("SELECT name FROM locations ORDER BY name")]
+        # The tote / finished-goods / batch pickers offer only locations that are switched on (KW-108): an old place no longer appears anywhere.
+        locations = [r["name"] for r in conn.execute("SELECT name FROM locations WHERE COALESCE(active,1)=1 ORDER BY name")]
         sku_species = {}
         for r in conn.execute("SELECT sku_code, species_code FROM fg_sku_species"):
             sku_species.setdefault(r["sku_code"], []).append(r["species_code"])
@@ -11620,14 +11644,39 @@ class Handler(BaseHTTPRequestHandler):
         return {"name": name, "amount": amount, "amount_unit": unit, "active": active, "sort_order": order}
 
     def _locations_list(self, conn):
-        """KW-108: every location with whether it is in use, whether it is the processing site and how many items hold stock there."""
+        """KW-108: every location with whether it is in use, whether it is the processing site, how many items hold stock there, whether
+        stock may be kept there (QAQC Hold is the totes' hold status, not a place for stock) and whether any record names it (only an
+        unused location can be deleted)."""
         held = {r["location"]: r["n"] for r in conn.execute("SELECT location, COUNT(*) n FROM consumable_stock WHERE ABS(on_hand) > 1e-9 GROUP BY location")}
-        return [{"name": r["name"], "active": bool(r["active"]), "processing": bool(r["is_processing"]), "itemsHeld": held.get(r["name"], 0)}
+        used = location_usage(conn)
+        return [{"name": r["name"], "active": bool(r["active"]), "processing": bool(r["is_processing"]), "itemsHeld": held.get(r["name"], 0),
+                 "stock": not is_hold_location(r["name"]), "system": is_hold_location(r["name"]), "records": used.get(r["name"].lower(), 0)}
                 for r in conn.execute("SELECT * FROM locations ORDER BY (active != 1), name")]
 
     def route_locations(self, method, seg, conn, user):
-        """KW-108: the location list. Everyone reads it; an administrator adds a location, switches one off / on and chooses the processing site.
-        A location is never deleted or renamed (stock, totes and finished goods name it); every change is a config_log line (area 'location')."""
+        """KW-108: the location list. Everyone reads it; an administrator adds a location, switches one off / on, chooses the processing site and
+        deletes a location that NO record names (`location_usage`; a location a tote, lot, item, stock balance, ledger line or move names is only
+        switched off). A location is never renamed. QAQC Hold (the totes' hold status) cannot be switched off or deleted. Every change is a
+        config_log line (area 'location')."""
+        if seg == ["api", "locations", "delete"] and method == "POST":
+            self._require_admin(user)
+            d = self._body_json()
+            name = " ".join((str(d.get("name") or "")).split())
+            row = conn.execute("SELECT * FROM locations WHERE LOWER(name)=LOWER(?)", (name,)).fetchone()
+            if not row:
+                raise ApiError(404, "Location not found")
+            if row["is_processing"]:
+                raise ApiError(409, "%s is the processing site: it cannot be deleted" % row["name"])
+            if is_hold_location(row["name"]):
+                raise ApiError(409, "QAQC Hold is how a tote is put on hold: it cannot be deleted")
+            n = location_usage(conn).get(row["name"].lower(), 0)
+            if n:
+                raise ApiError(409, "%s is named by %d record%s (totes, lots, items, stock or moves): switch it off instead"
+                               % (row["name"], n, "" if n == 1 else "s"), "location_in_use")
+            conn.execute("DELETE FROM locations WHERE name=?", (row["name"],))
+            conn.execute("INSERT INTO config_log (area,key,field,old_value,new_value,changed_by,changed_at) VALUES ('location',?,?,?,?,?,?)",
+                         (row["name"], "Deleted", row["name"], None, user["name"] if user else None, now_iso()))
+            return {"locations": self._locations_list(conn)}
         if seg == ["api", "locations"] and method == "GET":
             return {"locations": self._locations_list(conn)}
         if seg == ["api", "locations", "log"] and method == "GET":
@@ -11659,9 +11708,13 @@ class Handler(BaseHTTPRequestHandler):
                 if want != row["active"]:
                     if not want and row["is_processing"]:
                         raise ApiError(409, "%s is the processing site: choose another processing site first" % name)
+                    if not want and is_hold_location(name):
+                        raise ApiError(409, "QAQC Hold is how a tote is put on hold: it cannot be switched off")
                     conn.execute("UPDATE locations SET active=? WHERE name=?", (want, name))
                     log("In use", "yes" if row["active"] else "no", "yes" if want else "no")
             if d.get("processing") in (True, 1, "1", "true") and not row["is_processing"]:
+                if is_hold_location(name):
+                    raise ApiError(400, "QAQC Hold is not a place: it cannot be the processing site")
                 old = processing_location(conn)
                 conn.execute("UPDATE locations SET is_processing=0")
                 conn.execute("UPDATE locations SET is_processing=1, active=1 WHERE name=?", (name,))
@@ -14413,6 +14466,8 @@ class Handler(BaseHTTPRequestHandler):
         name = (str(raw or "")).strip()
         if not name:
             return home_location(conn, item)
+        if is_hold_location(name):
+            raise ApiError(400, "QAQC Hold is the totes' hold status, not a place where stock is kept: choose another location")
         r = conn.execute("SELECT name FROM locations WHERE LOWER(name)=LOWER(?) AND active=1", (name,)).fetchone()
         if not r:
             raise ApiError(400, "Choose a location from the list (%s is not an active location)" % name)

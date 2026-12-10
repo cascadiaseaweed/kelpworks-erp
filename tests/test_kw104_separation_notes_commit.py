@@ -125,5 +125,6 @@ def test_separation_filtrate_characterization_starts_from_extraction_but_never_t
     sep = between(flat, "function separationQcSource", "function buildSeparationSection")
     assert "ex && !ex.bypassed" in sep and "Homogenization (extraction was bypassed)" in sep        # a bypassed run takes the Homogenization lot characterization (KW-16)
     assert flat.count("() => separationQcSource(extractionSection, homogenizationSection)") == 2    # the run in progress and the amended run
-    assert flat.count("() => separationSectionRef?.kwPrefill()") == 4                               # Extraction and Homogenization tell it when they are saved (both windows)
+    assert flat.count("() => separationSectionRef?.kwPrefill(), () => homogenizationSection.kwQc())") == 2     # Extraction tells it when saved (both windows)
+    assert flat.count("() => { separationSectionRef?.kwPrefill(); extractionSection?.kwRelink(); }") == 2    # so does Homogenization, which also refreshes a bypassed Extraction
     assert "sectionEl.addEventListener('toggle', () => { if (sectionEl.open) prefillFromExtraction(); });" in flat
