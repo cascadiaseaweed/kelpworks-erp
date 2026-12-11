@@ -33,8 +33,9 @@ def test_a_rejected_tote_goes_to_hold_and_the_run_finalizes_without_it(srv, peop
     admin = people["admin"]
     good, bad = harvest_totes(admin, 2)
     rid, _ = finalize_run(admin, [good, bad], finalize=False)
+    where = sql(srv, "SELECT location FROM tote_lots WHERE id=?", (bad,))[0][0]
     reject(admin, rid, bad)
-    assert sql(srv, "SELECT status, location, run_id FROM tote_lots WHERE id=?", (bad,)) == [("hold", "QAQC Hold", None)]
+    assert sql(srv, "SELECT status, location, run_id FROM tote_lots WHERE id=?", (bad,)) == [("hold", where, None)]     # KW-108: on hold where it is
     r = admin.post("/api/production/drafts/%d/finalize" % rid, finalize_body([good], {str(good): feedstock_detail()}))
     assert r.status == 200, r.text
     assert sql(srv, "SELECT status FROM tote_lots WHERE id IN (?,?) ORDER BY id", (good, bad)) == [("consumed",), ("hold",)]
@@ -79,8 +80,9 @@ def test_freeing_a_tote_of_a_run_in_progress_takes_it_out_of_that_run(srv, peopl
     admin = people["admin"]
     keep, stuck = harvest_totes(admin, 2)
     rid, _ = finalize_run(admin, [keep, stuck], finalize=False)                                      # both are locked to the draft
+    where = sql(srv, "SELECT location FROM tote_lots WHERE id=?", (stuck,))[0][0]
     assert admin.post("/api/totes/%d/free" % stuck, {"status": "hold", "reason": "operator left it in the run by mistake"}).status == 200
-    assert sql(srv, "SELECT status, location, run_id FROM tote_lots WHERE id=?", (stuck,)) == [("hold", "QAQC Hold", None)]
+    assert sql(srv, "SELECT status, location, run_id FROM tote_lots WHERE id=?", (stuck,)) == [("hold", where, None)]
     assert not sql(srv, "SELECT 1 FROM run_inputs WHERE run_id=? AND tote_lot_id=?", (rid, stuck))
     dd = json.loads(sql(srv, "SELECT draft_data FROM production_runs WHERE id=?", (rid,))[0][0])
     assert stuck not in dd["toteIds"] and str(stuck) not in dd["feedstockDetails"]

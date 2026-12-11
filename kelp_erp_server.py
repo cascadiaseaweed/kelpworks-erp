@@ -2081,19 +2081,17 @@ def lot_number_for(created_at, rid):
     return "PR-%s-%03d" % (date_part, rid)
 
 
+# KW-108 (decision N. Wrana 2026-12-10): QAQC Hold is NOT a location any more. Hold is a tote STATUS only: putting a tote on hold (a rejected feedstock
+# decision, "Put on hold", the stuck-tote tool, an import) keeps the tote where it is, and moving a tote never changes its status. The old name is kept
+# here only to recognise it: it is refused wherever a location is typed, and `ensure_hold_not_a_location` moved the totes that sat there back once.
 QAQC_HOLD_LOCATION = "QAQC Hold"
+HOLD_NOT_A_LOCATION = "QAQC Hold is no longer a location: a tote is put on hold (status Hold) where it is, with 'Put on hold'"
 
 
-def status_for_location(location, current_status):
-    """A tote sitting at QAQC Hold is always status='hold'; moving it away
-    releases it back to 'in_stock'. Never touches a consumed/disposed tote."""
-    if current_status not in ("in_stock", "hold"):
-        return current_status
-    if location == QAQC_HOLD_LOCATION:
-        return "hold"
-    if current_status == "hold":
-        return "in_stock"
-    return current_status
+def refuse_hold_location(name, what="location"):
+    """400 when someone names the retired QAQC Hold as a place."""
+    if is_hold_location(name):
+        raise ApiError(400, HOLD_NOT_A_LOCATION if what == "location" else what)
 
 
 def db():
@@ -2580,6 +2578,7 @@ def init_db():
             ensure_destinations(conn)
             ensure_suppliers(conn)
             ensure_stock_locations(conn)
+            ensure_hold_not_a_location(conn)
             ensure_sds_supplier_links(conn)
             ensure_grade_rules(conn)
             ensure_loss_causes(conn)
@@ -5715,11 +5714,6 @@ def migrate(conn):
             # a brand-new database has no species yet (seed() adds them after migrate()); init_db() runs this again once they exist
             conn.execute("INSERT OR IGNORE INTO fg_sku_species (sku_code,species_code)"
                          " SELECT ?, code FROM species WHERE code=?", (code, sp))
-    conn.execute("INSERT OR IGNORE INTO locations (name) VALUES ('QAQC Hold')")
-    # Backfill: totes already sitting at QAQC Hold from before the 'hold'
-    # status existed should carry that status now.
-    conn.execute("UPDATE tote_lots SET status='hold' WHERE location=? AND status='in_stock'",
-                 (QAQC_HOLD_LOCATION,))
     # Drafts created before reserved numbering shipped are still on the old
     # "DRAFT-<token>" placeholder — give them a real number now.
     for r in conn.execute("SELECT id, created_at FROM production_runs"
@@ -6145,8 +6139,7 @@ def processing_location(conn):
 
 
 def is_hold_location(name):
-    """QAQC Hold is on the location list only because moving a tote there is how a tote is put on hold (a status, not a place): it is never a
-    place where inventory stock is kept, never the processing site, and it cannot be switched off or deleted."""
+    """The retired location name QAQC Hold (hold is a tote status, never a place): refused wherever a location is named."""
     return (name or "").strip().lower() == QAQC_HOLD_LOCATION.lower()
 
 
@@ -6213,6 +6206,60 @@ def ensure_stock_locations(conn):
             logger.info("KW-108: stock of %d item(s) placed at a location", len(placed))
     if not run_once(conn, "stock_by_location_kw108", first):
         place_unplaced_stock(conn)
+
+
+def previous_location(conn, etype, eid):
+    """Where a tote / finished-goods lot was before it was moved to QAQC Hold: the newest move INTO QAQC Hold in the move log, else (totes) the
+    newest Location line into QAQC Hold in the Feedstock Stability log. None when the history does not say."""
+    for r in conn.execute("SELECT from_location FROM location_moves WHERE entity_type=? AND entity_id=? AND LOWER(TRIM(to_location))=LOWER(?)"
+                          " ORDER BY id DESC", (etype, eid, QAQC_HOLD_LOCATION)):
+        if (r["from_location"] or "").strip() and not is_hold_location(r["from_location"]):
+            return r["from_location"].strip()
+    if etype == "tote":
+        for r in conn.execute("SELECT old_value FROM tote_stability_log WHERE tote_lot_id=? AND field='Location' AND LOWER(TRIM(new_value))=LOWER(?)"
+                              " ORDER BY id DESC", (eid, QAQC_HOLD_LOCATION)):
+            if (r["old_value"] or "").strip() and not is_hold_location(r["old_value"]):
+                return r["old_value"].strip()
+    return None
+
+
+def ensure_hold_not_a_location(conn):
+    """KW-108 (decision N. Wrana 2026-12-10), once: QAQC Hold leaves the location list. Every tote sitting there goes back to the location it had before
+    (its move log / Feedstock Stability log; the processing site when the history does not say) and KEEPS status Hold (an In-stock tote there is put on
+    Hold, as the old rule did); a finished-goods lot there goes back the same way (its status is not touched). One Location line in the tote's log and one
+    move-log row per tote / lot, then the location row is deleted and one configuration-log line sums it up. Earlier records keep the text they were written with."""
+    def apply():
+        site, now, moved = processing_location(conn), now_iso(), []
+        note = "QAQC Hold is no longer a location (KW-108): back at its previous location, status unchanged"
+        for t in conn.execute("SELECT * FROM tote_lots WHERE LOWER(TRIM(location))=LOWER(?)", (QAQC_HOLD_LOCATION,)).fetchall():
+            to = previous_location(conn, "tote", t["id"]) or site
+            status = "hold" if t["status"] == "in_stock" else t["status"]
+            conn.execute("UPDATE tote_lots SET location=?, status=? WHERE id=?", (to, status, t["id"]))
+            conn.execute("INSERT INTO tote_stability_log (tote_lot_id,user_name,field,old_value,new_value,note,created_at) VALUES (?,?,?,?,?,?,?)",
+                         (t["id"], "System", "Location", t["location"], to, note, now))
+            if status != t["status"]:
+                conn.execute("INSERT INTO tote_stability_log (tote_lot_id,user_name,field,old_value,new_value,note,created_at) VALUES (?,?,?,?,?,?,?)",
+                             (t["id"], "System", "Status", t["status"], status, note, now))
+            conn.execute("INSERT INTO location_moves (entity_type,entity_id,lot,from_location,to_location,qty,moved_date,note,created_at) VALUES ('tote',?,?,?,?,NULL,?,?,?)",
+                         (t["id"], t["lot_number"], t["location"], to, now[:10], note, now))
+            moved.append("%s -> %s" % (t["lot_number"], to))
+        for f in conn.execute("SELECT * FROM fg_lots WHERE LOWER(TRIM(location))=LOWER(?)", (QAQC_HOLD_LOCATION,)).fetchall():
+            to = previous_location(conn, "fg", f["id"]) or site
+            conn.execute("UPDATE fg_lots SET location=? WHERE id=?", (to, f["id"]))
+            conn.execute("INSERT INTO location_moves (entity_type,entity_id,lot,from_location,to_location,qty,moved_date,note,created_at) VALUES ('fg',?,?,?,?,?,?,?,?)",
+                         (f["id"], f["fg_lot_number"], f["location"], to, f["qty"], now[:10], note, now))
+            moved.append("%s -> %s" % (f["fg_lot_number"], to))
+        for s in conn.execute("SELECT * FROM consumable_stock WHERE LOWER(TRIM(location))=LOWER(?)", (QAQC_HOLD_LOCATION,)).fetchall():
+            conn.execute("INSERT INTO consumable_stock (consumable_id, location, on_hand) VALUES (?,?,?) ON CONFLICT(consumable_id, location) DO UPDATE SET on_hand=on_hand+excluded.on_hand",
+                         (s["consumable_id"], site, s["on_hand"]))
+            conn.execute("DELETE FROM consumable_stock WHERE consumable_id=? AND location=?", (s["consumable_id"], s["location"]))
+        conn.execute("UPDATE consumables SET location=NULL WHERE LOWER(TRIM(location))=LOWER(?)", (QAQC_HOLD_LOCATION,))
+        conn.execute("DELETE FROM locations WHERE LOWER(TRIM(name))=LOWER(?)", (QAQC_HOLD_LOCATION,))
+        conn.execute("INSERT INTO config_log (area,key,field,old_value,new_value,changed_by,changed_at) VALUES ('location','kw108_hold','QAQC Hold removed from the location list',?,?,?,?)",
+                     (QAQC_HOLD_LOCATION, "%d record(s) moved back%s" % (len(moved), ("; " + "; ".join(moved[:80])) if moved else ""), "System", now))
+        if moved:
+            logger.info("KW-108: %d tote(s) / lot(s) moved off QAQC Hold", len(moved))
+    run_once(conn, "qaqc_hold_not_a_location_kw108", apply)
 
 
 def ensure_suppliers(conn):
@@ -10542,9 +10589,12 @@ class Handler(BaseHTTPRequestHandler):
         if seg == ["api", "totes", "move-bulk"] and method == "POST":
             d = self._body_json()
             ids = [int(x) for x in (d.get("ids") or [])]
-            to = self._ensure_location(conn, d.get("toLocation"))
             if not ids:
                 raise ApiError(400, "Select at least one tote to move")
+            if is_hold_location(d.get("toLocation")):                   # KW-108: "QAQC Hold" is not a place: the totes go on hold where they are
+                held = sum(self._set_tote_hold(conn, conn.execute("SELECT * FROM tote_lots WHERE id=?", (tid,)).fetchone(), True, user, d.get("note")) for tid in ids)
+                return {"moved": 0, "held": held, "toLocation": None}
+            to = self._ensure_location(conn, d.get("toLocation"))
             if not to:
                 raise ApiError(400, "A destination location is required")
             date = (d.get("date") or today_iso()).strip()
@@ -10555,12 +10605,31 @@ class Handler(BaseHTTPRequestHandler):
                 if not it or it["status"] not in ("in_stock", "hold") or it["location"] == to:
                     continue
                 self._log_move(conn, "tote", tid, it["lot_number"], it["location"], to, None, date, note)
-                new_status = status_for_location(to, it["status"])
-                if new_status != it["status"]:
-                    self._log_stability(conn, tid, user, "Status", it["status"], new_status)
-                conn.execute("UPDATE tote_lots SET location=?, status=? WHERE id=?", (to, new_status, tid))
+                conn.execute("UPDATE tote_lots SET location=? WHERE id=?", (to, tid))       # a move never changes the status (KW-108)
                 moved += 1
             return {"moved": moved, "toLocation": to}
+        # /api/totes/hold {ids, hold: true | false, reason} (KW-108): put totes on hold / release them WHERE THEY ARE. Anyone may; a reason is required and
+        # goes in each tote's Feedstock Stability log. Only In stock <-> Hold; all or nothing (a tote in a run, consumed or disposed is 400).
+        if seg == ["api", "totes", "hold"] and method == "POST":
+            d = self._body_json()
+            ids = [int(x) for x in (d.get("ids") or [])]
+            hold = d.get("hold") in (True, 1, "1", "true")
+            reason = (d.get("reason") or "").strip()
+            if not ids:
+                raise ApiError(400, "Select at least one tote")
+            if len(reason) < 3:
+                raise ApiError(400, "Enter the reason for %s" % ("putting the tote on hold" if hold else "releasing the tote from hold"))
+            rows = []
+            for tid in ids:
+                t = conn.execute("SELECT * FROM tote_lots WHERE id=?", (tid,)).fetchone()
+                if not t:
+                    raise ApiError(404, "Tote not found")
+                if t["status"] not in ("in_stock", "hold"):
+                    raise ApiError(400, "%s is %s: only a tote in stock or on hold can be %s" % (
+                        t["lot_number"], {"wip": "in a run or batch"}.get(t["status"], t["status"]), "put on hold" if hold else "released"))
+                rows.append(t)
+            changed = sum(self._set_tote_hold(conn, t, hold, user, reason) for t in rows)
+            return {"changed": changed, "unchanged": len(rows) - changed, "status": "hold" if hold else "in_stock"}
         if len(seg) >= 3 and seg[2].isdigit():
             tid = int(seg[2])
             it = conn.execute("SELECT * FROM tote_lots WHERE id=?", (tid,)).fetchone()
@@ -10573,18 +10642,18 @@ class Handler(BaseHTTPRequestHandler):
                     return {"moveLog": self._move_log(conn, "tote", tid), "location": it["location"]}
                 if method == "POST":
                     d = self._body_json()
-                    to = self._ensure_location(conn, d.get("toLocation"))
-                    if not to:
+                    if is_hold_location(d.get("toLocation")):           # KW-108: "QAQC Hold" = on hold where it is
+                        self._set_tote_hold(conn, it, True, user, d.get("note"))
+                        to = it["location"]
+                    else:
+                        to = self._ensure_location(conn, d.get("toLocation"))
+                    if not to and not is_hold_location(d.get("toLocation")):
                         raise ApiError(400, "A destination location is required")
                     date = (d.get("date") or today_iso()).strip()
                     if to != it["location"]:
                         self._log_move(conn, "tote", tid, it["lot_number"], it["location"],
                                        to, None, date, d.get("note"))
-                        new_status = status_for_location(to, it["status"])
-                        if new_status != it["status"]:
-                            self._log_stability(conn, tid, user, "Status", it["status"], new_status)
-                        conn.execute("UPDATE tote_lots SET location=?, status=? WHERE id=?",
-                                     (to, new_status, tid))
+                        conn.execute("UPDATE tote_lots SET location=? WHERE id=?", (to, tid))    # a move never changes the status (KW-108)
                     return {"tote": self._tote_with_last_updated(conn, conn.execute(
                         "SELECT * FROM tote_lots WHERE id=?", (tid,)).fetchone()),
                         "moveLog": self._move_log(conn, "tote", tid)}
@@ -10672,9 +10741,10 @@ class Handler(BaseHTTPRequestHandler):
                 new_stab_method = d["stabilizationMethod"] if "stabilizationMethod" in d else it["stabilization_method"]
                 new_storage_unit = d["storageUnit"] if "storageUnit" in d else it["storage_unit"]
                 new_notes = d["notes"] if "notes" in d else it["notes"]
-                # An explicit status wins; otherwise a location change may
-                # auto-flip status to/from 'hold' (see status_for_location).
-                new_status = d["status"] if "status" in d else status_for_location(new_location, it["status"])
+                # KW-108: the location never changes the status. "QAQC Hold" given as the location = put on hold where it is.
+                new_status = d["status"] if "status" in d else it["status"]
+                if is_hold_location(new_location):
+                    new_location, new_status = it["location"], ("hold" if it["status"] in ("in_stock", "hold") else it["status"])
                 # A tote's status is moved by the processes that use it (run draft -> wip, finalize -> consumed, disposal). By hand it can only
                 # go between in stock and hold, and a tote in a run or already consumed keeps its weight.
                 if "status" in d and d["status"] != it["status"] and (it["status"] not in ("in_stock", "hold") or d["status"] not in ("in_stock", "hold")):
@@ -10710,7 +10780,7 @@ class Handler(BaseHTTPRequestHandler):
                 if conn.execute("SELECT 1 FROM run_inputs WHERE tote_lot_id=? UNION ALL SELECT 1 FROM preproc_inputs WHERE tote_lot_id=?",
                                 (tid, tid)).fetchone():
                     raise ApiError(409, "This tote was inspected for a production run or pre-processing batch, so it is part of that record and "
-                                        "cannot be deleted. Place it on QAQC Hold or dispose of it instead.", "tote_has_history")
+                                        "cannot be deleted. Put it on hold or dispose of it instead.", "tote_has_history")
                 files = conn.execute("SELECT * FROM tote_attachments WHERE tote_lot_id=?", (tid,)).fetchall()
                 self._files_to_remove += [os.path.join(UPLOAD_DIR, a["stored_name"]) for a in files]
                 # what the tote was goes on the record before its rows are removed (the stability log and photos go with it, so they are described here)
@@ -10797,8 +10867,21 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     # ---- locations & moves ------------------------------------------------ #
+    def _set_tote_hold(self, conn, tote, hold, user, note=None, run_id=None):
+        """KW-108: put a tote on hold (status Hold) or release it (In stock) WHERE IT IS: the location never changes. Only In stock <-> Hold
+        (a tote in a run, consumed or disposed is left alone). One Status line in its Feedstock Stability log. True when the status changed."""
+        if not tote or tote["status"] not in ("in_stock", "hold"):
+            return False
+        to = "hold" if hold else "in_stock"
+        if tote["status"] == to:
+            return False
+        conn.execute("UPDATE tote_lots SET status=? WHERE id=?", (to, tote["id"]))
+        self._log_stability(conn, tote["id"], user, "Status", tote["status"], to, note, run_id=run_id)
+        return True
+
     def _ensure_location(self, conn, name):
         name = (name or "").strip()
+        refuse_hold_location(name)
         if name:
             conn.execute("INSERT OR IGNORE INTO locations (name) VALUES (?)", (name,))
         return name or None
@@ -11644,19 +11727,18 @@ class Handler(BaseHTTPRequestHandler):
         return {"name": name, "amount": amount, "amount_unit": unit, "active": active, "sort_order": order}
 
     def _locations_list(self, conn):
-        """KW-108: every location with whether it is in use, whether it is the processing site, how many items hold stock there, whether
-        stock may be kept there (QAQC Hold is the totes' hold status, not a place for stock) and whether any record names it (only an
-        unused location can be deleted)."""
+        """KW-108: every location with whether it is in use, whether it is the processing site, how many items hold stock there and
+        whether any record names it (only an unused location can be deleted)."""
         held = {r["location"]: r["n"] for r in conn.execute("SELECT location, COUNT(*) n FROM consumable_stock WHERE ABS(on_hand) > 1e-9 GROUP BY location")}
         used = location_usage(conn)
         return [{"name": r["name"], "active": bool(r["active"]), "processing": bool(r["is_processing"]), "itemsHeld": held.get(r["name"], 0),
-                 "stock": not is_hold_location(r["name"]), "system": is_hold_location(r["name"]), "records": used.get(r["name"].lower(), 0)}
+                 "records": used.get(r["name"].lower(), 0)}
                 for r in conn.execute("SELECT * FROM locations ORDER BY (active != 1), name")]
 
     def route_locations(self, method, seg, conn, user):
         """KW-108: the location list. Everyone reads it; an administrator adds a location, switches one off / on, chooses the processing site and
         deletes a location that NO record names (`location_usage`; a location a tote, lot, item, stock balance, ledger line or move names is only
-        switched off). A location is never renamed. QAQC Hold (the totes' hold status) cannot be switched off or deleted. Every change is a
+        switched off). A location is never renamed. QAQC Hold can never be added (hold is a tote status, not a place). Every change is a
         config_log line (area 'location')."""
         if seg == ["api", "locations", "delete"] and method == "POST":
             self._require_admin(user)
@@ -11667,8 +11749,6 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(404, "Location not found")
             if row["is_processing"]:
                 raise ApiError(409, "%s is the processing site: it cannot be deleted" % row["name"])
-            if is_hold_location(row["name"]):
-                raise ApiError(409, "QAQC Hold is how a tote is put on hold: it cannot be deleted")
             n = location_usage(conn).get(row["name"].lower(), 0)
             if n:
                 raise ApiError(409, "%s is named by %d record%s (totes, lots, items, stock or moves): switch it off instead"
@@ -11695,6 +11775,7 @@ class Handler(BaseHTTPRequestHandler):
             def log(field, old, new):
                 conn.execute("INSERT INTO config_log (area,key,field,old_value,new_value,changed_by,changed_at) VALUES ('location',?,?,?,?,?,?)", (name, field, old, new, who, now_iso()))
             if method == "POST":
+                refuse_hold_location(name)
                 if row:
                     raise ApiError(409, "%s is already on the list" % row["name"])
                 conn.execute("INSERT INTO locations (name, active, is_processing) VALUES (?,1,0)", (name,))
@@ -11708,13 +11789,9 @@ class Handler(BaseHTTPRequestHandler):
                 if want != row["active"]:
                     if not want and row["is_processing"]:
                         raise ApiError(409, "%s is the processing site: choose another processing site first" % name)
-                    if not want and is_hold_location(name):
-                        raise ApiError(409, "QAQC Hold is how a tote is put on hold: it cannot be switched off")
                     conn.execute("UPDATE locations SET active=? WHERE name=?", (want, name))
                     log("In use", "yes" if row["active"] else "no", "yes" if want else "no")
             if d.get("processing") in (True, 1, "1", "true") and not row["is_processing"]:
-                if is_hold_location(name):
-                    raise ApiError(400, "QAQC Hold is not a place: it cannot be the processing site")
                 old = processing_location(conn)
                 conn.execute("UPDATE locations SET is_processing=0")
                 conn.execute("UPDATE locations SET is_processing=1, active=1 WHERE name=?", (name,))
@@ -12681,6 +12758,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, "Unknown site code '%s'. Choose one of: %s" % (site, ", ".join(active_site_codes(conn))))
             if not conn.execute("SELECT 1 FROM species WHERE code=?", (species,)).fetchone():
                 raise ApiError(400, "Unknown species code: %s" % species)
+            refuse_hold_location(location)                               # KW-108: hold is a status, not a place
             if location:
                 conn.execute("INSERT OR IGNORE INTO locations (name) VALUES (?)", (location,))
             avg = round(total_kg / count, 2) if count else 0
@@ -12815,20 +12893,16 @@ class Handler(BaseHTTPRequestHandler):
         loc_in = row.get("location") or None
         if status_in and status_in not in ("in_stock", "hold"):
             prob("status", "Only in_stock or hold can be set by an import (got '%s')." % row.get("status"))
-        elif status_in == "hold":
-            if loc_in and loc_in != QAQC_HOLD_LOCATION:
-                prob("location", "A tote on hold sits at '%s': leave the location blank or use that name." % QAQC_HOLD_LOCATION)
-            else:
-                cells["loc"], cells["status"] = QAQC_HOLD_LOCATION, "hold"
-        elif loc_in:
-            cells["loc"], cells["status"] = loc_in, status_for_location(loc_in, t["status"])
-            if status_in == "in_stock" and cells["status"] == "hold":
-                prob("status", "A tote at '%s' is on hold: give the location it moves to to release it." % QAQC_HOLD_LOCATION)
-        elif status_in == "in_stock" and t["status"] == "hold":
-            if t["location"] == QAQC_HOLD_LOCATION:
-                prob("status", "To release %s from QAQC Hold give the location it moves to." % lot)
-            else:
-                cells["status"] = "in_stock"
+        else:
+            # KW-108: status and location are independent. "QAQC Hold" in the location column = put on hold, the tote stays where it is.
+            if is_hold_location(loc_in):
+                if status_in == "in_stock":
+                    prob("location", "'%s' means on hold, which contradicts status in_stock: QAQC Hold is no longer a location." % loc_in)
+                status_in, loc_in = "hold", None
+            if loc_in:
+                cells["loc"] = loc_in
+            if status_in == "hold" or (status_in and t["status"] in ("in_stock", "hold")):    # in_stock on a tote in a run is ignored, as before
+                cells["status"] = status_in
         if cells.get("loc") and cells["loc"] not in known_locations:
             new_locs.add(cells["loc"])
         cur = {"weight": t["avg_weight_kg"], "grind": t["grind"] or "Coarse", "stab": t["stabilization_method"], "unit": t["storage_unit"], "source": t["storage_source"],
@@ -13042,12 +13116,10 @@ class Handler(BaseHTTPRequestHandler):
             if status and status not in ("in_stock", "hold"):
                 problem(rn, "status", "Only in_stock or hold can be imported (got '%s'). Consumed and disposed totes come from runs and write-offs." % row.get("status"))
                 status = ""
-            if status == "hold":
-                if location and location != QAQC_HOLD_LOCATION:
-                    problem(rn, "location", "A tote on hold sits at '%s': leave the location blank or use that name." % QAQC_HOLD_LOCATION)
-                location = QAQC_HOLD_LOCATION
-            elif location == QAQC_HOLD_LOCATION:
-                status = "hold"
+            if is_hold_location(location):                               # KW-108: QAQC Hold is no longer a location: it means status hold, no location
+                if status == "in_stock":
+                    problem(rn, "location", "'%s' means on hold, which contradicts status in_stock: QAQC Hold is no longer a location." % location)
+                status, location = "hold", None
             status = status or "in_stock"
             if location and location not in known_locations:
                 new_locs.add(location)
@@ -14467,7 +14539,7 @@ class Handler(BaseHTTPRequestHandler):
         if not name:
             return home_location(conn, item)
         if is_hold_location(name):
-            raise ApiError(400, "QAQC Hold is the totes' hold status, not a place where stock is kept: choose another location")
+            raise ApiError(400, "QAQC Hold is no longer a location (hold is a tote status): choose another location")
         r = conn.execute("SELECT name FROM locations WHERE LOWER(name)=LOWER(?) AND active=1", (name,)).fetchone()
         if not r:
             raise ApiError(400, "Choose a location from the list (%s is not an active location)" % name)
@@ -16531,7 +16603,7 @@ class Handler(BaseHTTPRequestHandler):
     def _apply_feedstock_detail(self, conn, input_id, fd, tote_lot_id=None, user=None, fill_harvest_default=False):
         """Apply staged draft characterization (+ already-uploaded photo attachment
         ids) onto a run_inputs row. If the decision is (or becomes) 'rejected',
-        also relocate the tote to QAQC Hold — it's excluded from production
+        also put the tote on hold where it is (KW-108) — it's excluded from production
         selection and run calculations from that point on."""
         if tote_lot_id:
             self._apply_avg_harvest_weight(conn, input_id, fd, tote_lot_id, user, fill_harvest_default)         # KW-103
@@ -16554,8 +16626,7 @@ class Handler(BaseHTTPRequestHandler):
             sets = ", ".join("%s=?" % c for c in updates)
             conn.execute("UPDATE run_inputs SET %s WHERE id=?" % sets, (*updates.values(), input_id))
         if updates.get("decision") == "rejected" and tote_lot_id:
-            conn.execute("UPDATE tote_lots SET location=?, status='hold', run_id=NULL WHERE id=?",
-                         (QAQC_HOLD_LOCATION, tote_lot_id))
+            conn.execute("UPDATE tote_lots SET status='hold', run_id=NULL WHERE id=?", (tote_lot_id,))     # KW-108: on hold where it is
 
     def update_run_input(self, conn, run_id, input_id, user):
         row = conn.execute("SELECT * FROM run_inputs WHERE id=? AND run_id=?",
@@ -16784,7 +16855,7 @@ class Handler(BaseHTTPRequestHandler):
         reason = (d.get("reason") or "").strip()
         to = d.get("status") or "in_stock"
         if to not in ("in_stock", "hold"):
-            raise ApiError(400, "Choose In stock or QAQC Hold")
+            raise ApiError(400, "Choose In stock or Hold")
         if len(reason) < 5:
             raise ApiError(400, "Enter the reason (what happened to the run or batch that held this tote)")
         if tote["status"] != "wip":
@@ -16799,11 +16870,9 @@ class Handler(BaseHTTPRequestHandler):
         else:
             conn.execute("UPDATE tote_lots SET status='in_stock', run_id=NULL WHERE id=?", (tote["id"],))
             self._log_stability(conn, tote["id"], user, "Status", "wip", "in_stock", "Freed by an administrator (was held by %s)" % held_by)
-        if to == "hold":
-            conn.execute("UPDATE tote_lots SET status='hold', location=? WHERE id=?", (QAQC_HOLD_LOCATION, tote["id"]))
-            self._log_stability(conn, tote["id"], user, "Status", "in_stock", "hold", "Set to QAQC Hold by an administrator")
-            if tote["location"] != QAQC_HOLD_LOCATION:
-                self._log_stability(conn, tote["id"], user, "Location", tote["location"], QAQC_HOLD_LOCATION, "Set to QAQC Hold by an administrator")
+        if to == "hold":                                                 # KW-108: on hold where it is
+            conn.execute("UPDATE tote_lots SET status='hold' WHERE id=?", (tote["id"],))
+            self._log_stability(conn, tote["id"], user, "Status", "in_stock", "hold", "Put on hold by an administrator")
         self._log_stability(conn, tote["id"], user, "Admin note", None, reason, "Status change by an administrator: stuck as work in progress, held by %s" % held_by)
         conn.execute("INSERT INTO config_log (area,key,field,old_value,new_value,changed_by,changed_at) VALUES ('tote_status',?,?,?,?,?,?)",
                      (tote["lot_number"], "Status (freed: %s)" % reason[:200], "wip (%s)" % held_by, to, user["name"], now_iso()))
@@ -16833,7 +16902,7 @@ class Handler(BaseHTTPRequestHandler):
         run_id -- so it can never be picked for another run until this one
         finishes (-> consumed) or is discarded (-> back to in_stock). A
         rejected tote is pulled out of the run instead: no run_inputs row,
-        relocated to QAQC Hold. Returns True if rejected."""
+        put on hold where it is (KW-108). Returns True if rejected."""
         tote = conn.execute("SELECT * FROM tote_lots WHERE id=?", (tote_lot_id,)).fetchone()
         if not tote:
             raise ApiError(404, "Tote not found")
@@ -16856,14 +16925,13 @@ class Handler(BaseHTTPRequestHandler):
             note = "Rejected from production run %s" % processing_lot
             self._log_characterization_fields(conn, tote_lot_id, user, fd, note, run_id=run_id)
             self._log_stability(conn, tote_lot_id, user, "Decision", None, "rejected", note, run_id=run_id)
-            self._log_stability(conn, tote_lot_id, user, "Location", tote["location"],
-                               QAQC_HOLD_LOCATION, note)
-            self._log_stability(conn, tote_lot_id, user, "Status", tote["status"], "hold", note)
+            if tote["status"] != "hold":
+                self._log_stability(conn, tote_lot_id, user, "Status", tote["status"], "hold", note)
             ph, ph_updated, orp, orp_updated = self._apply_ph_orp_override(conn, tote, fd)
-            conn.execute(
-                "UPDATE tote_lots SET location=?, status='hold', ph=?, ph_updated=?, orp=?, orp_updated=?,"
+            conn.execute(                                                # KW-108: on hold where it is (the location is not changed)
+                "UPDATE tote_lots SET status='hold', ph=?, ph_updated=?, orp=?, orp_updated=?,"
                 " run_id=NULL WHERE id=?",
-                (QAQC_HOLD_LOCATION, ph, ph_updated, orp, orp_updated, tote_lot_id))
+                (ph, ph_updated, orp, orp_updated, tote_lot_id))
             return True
 
         # Accepted: log any captured fields, create/update this tote's
@@ -16980,7 +17048,7 @@ class Handler(BaseHTTPRequestHandler):
         its own -- there's no run_inputs row to keep it in, so every field
         (plus photos) always lands on the tote's Feedstock Stability log.
         pH/ORP additionally become the tote's current reading. A rejected
-        decision also relocates it to QAQC Hold, same as from a run."""
+        decision also puts it on hold where it is (KW-108), same as from a run."""
         tote = conn.execute("SELECT * FROM tote_lots WHERE id=?", (tote_id,)).fetchone()
         if not tote:
             raise ApiError(404, "Tote not found")
@@ -17002,12 +17070,12 @@ class Handler(BaseHTTPRequestHandler):
         ph, ph_updated, orp, orp_updated = self._apply_ph_orp_override(conn, tote, d)
         if decision == "rejected":
             self._log_stability(conn, tote_id, user, "Decision", None, "rejected", note)
-            self._log_stability(conn, tote_id, user, "Location", tote["location"], QAQC_HOLD_LOCATION, note)
-            self._log_stability(conn, tote_id, user, "Status", tote["status"], "hold", note)
-            conn.execute(
-                "UPDATE tote_lots SET location=?, status='hold', ph=?, ph_updated=?, orp=?, orp_updated=?"
+            if tote["status"] != "hold":
+                self._log_stability(conn, tote_id, user, "Status", tote["status"], "hold", note)
+            conn.execute(                                                # KW-108: on hold where it is (the location is not changed)
+                "UPDATE tote_lots SET status='hold', ph=?, ph_updated=?, orp=?, orp_updated=?"
                 " WHERE id=?",
-                (QAQC_HOLD_LOCATION, ph, ph_updated, orp, orp_updated, tote_id))
+                (ph, ph_updated, orp, orp_updated, tote_id))
         else:
             conn.execute("UPDATE tote_lots SET ph=?, ph_updated=?, orp=?, orp_updated=? WHERE id=?",
                          (ph, ph_updated, orp, orp_updated, tote_id))
@@ -17834,7 +17902,7 @@ class Handler(BaseHTTPRequestHandler):
         lot_status = "on_hand" if grandfather else "pending_release"
         run_state = "no_output" if loss else ("legacy" if grandfather else "pending_review")
 
-        # A tote that was rejected from THIS run is on QAQC Hold and no longer part of it: if the request still lists it, leave it out (KW-51) instead of failing the finalize.
+        # A tote that was rejected from THIS run is on hold and no longer part of it: if the request still lists it, leave it out (KW-51) instead of failing the finalize.
         if existing:
             gone = [t for t in tote_ids if conn.execute("SELECT 1 FROM tote_lots WHERE id=? AND status='hold' AND run_id IS NULL", (t,)).fetchone()
                     and conn.execute("SELECT 1 FROM tote_stability_log WHERE tote_lot_id=? AND run_id=? AND field='Decision' AND new_value='rejected'", (t, existing["id"])).fetchone()]
@@ -17947,8 +18015,8 @@ class Handler(BaseHTTPRequestHandler):
         # tote already WIP from an earlier per-tote/draft save already has a
         # run_inputs row (and its own stability-log trail) from that save --
         # reuse it here instead of inserting a second one for the same tote.
-        # A rejected tote's _apply_feedstock_detail call relocates it to QAQC
-        # Hold (status='hold') and gets no run_id.
+        # A rejected tote's _apply_feedstock_detail call puts it on hold
+        # (status='hold', location unchanged) and gets no run_id.
         for r in rows:
             existing_input = conn.execute(
                 "SELECT id FROM run_inputs WHERE run_id=? AND tote_lot_id=?", (run_id, r["id"])).fetchone()

@@ -11,7 +11,7 @@ Facility to start) and emptied IBCs return there; the location list is kept by a
 """
 import pytest
 
-from factories import finished_run, sql
+from factories import finished_run, harvest_totes, sql
 from harness import Server
 
 PE, PA = "Port Edward Facility", "Port Alberni"
@@ -96,19 +96,63 @@ def test_a_switched_off_location_leaves_every_picker_and_an_unused_one_can_be_de
     assert admin.post("/api/locations/delete", {"name": "Nowhere"}).status == 404
 
 
-def test_qaqc_hold_is_a_tote_status_not_a_stock_location(srv, admin):
-    hold = next(l for l in admin.get("/api/locations").json["locations"] if l["name"] == "QAQC Hold")
-    assert hold["stock"] is False and hold["system"] is True
-    assert "QAQC Hold" in admin.get("/api/refdata").json["locations"]                         # totes are still put on hold there
+# ---- QAQC Hold is not a location: Hold is a tote status only (decision N. Wrana 2026-12-10) ----
+def test_qaqc_hold_is_not_a_location_anywhere(srv, admin):
+    assert "QAQC Hold" not in [l["name"] for l in admin.get("/api/locations").json["locations"]]
+    assert "QAQC Hold" not in admin.get("/api/refdata").json["locations"]
+    assert admin.post("/api/locations", {"name": "qaqc hold"}).status == 400                    # cannot be added back
     c = item(admin, "Citric Acid")
     for path, body in (("adjust", {"delta": 1, "reason": "x"}), ("count", {"counted": 5, "reason": "Stocktake correction"}),
                        ("transfer", {"fromLocation": PE, "qty": 1, "reason": "test"})):
         key = "toLocation" if path == "transfer" else "location"
         r = admin.post("/api/consumables/%d/%s" % (c["id"], path), dict(body, **{key: "QAQC Hold"}))
-        assert r.status == 400 and "hold status" in r.text, (path, r.text)
-    assert admin.put("/api/locations", {"name": "QAQC Hold", "active": False}).status == 409
-    assert admin.put("/api/locations", {"name": "QAQC Hold", "processing": True}).status == 400
-    assert admin.post("/api/locations/delete", {"name": "QAQC Hold"}).status == 409
+        assert r.status == 400 and "no longer a location" in r.text, (path, r.text)
+    r = admin.post("/api/harvest", {"site": "JAM", "species": "SL", "harvestDate": "2026-05-04", "toteCount": 1, "totalKg": 200, "location": "QAQC Hold"})
+    assert r.status == 400
+
+
+def test_hold_and_release_keep_the_tote_where_it_is(srv, admin, plain):
+    a, b = harvest_totes(admin, 2)
+    sql(srv, "UPDATE tote_lots SET location=? WHERE id IN (?,?)", (PA, a, b))
+    assert plain.post("/api/totes/hold", {"ids": [a, b], "hold": True, "reason": ""}).status == 400            # a reason is required
+    r = plain.post("/api/totes/hold", {"ids": [a, b], "hold": True, "reason": "odour out of spec"})              # anyone may
+    assert r.status == 200 and r.json["changed"] == 2, r.text
+    assert sql(srv, "SELECT status, location FROM tote_lots WHERE id IN (?,?) ORDER BY id", (a, b)) == [("hold", PA), ("hold", PA)]
+    assert ("Status", "in_stock", "hold", "odour out of spec") in sql(srv, "SELECT field, old_value, new_value, note FROM tote_stability_log WHERE tote_lot_id=?", (a,))
+    # a move changes the location, never the status
+    assert admin.post("/api/totes/%d/move" % a, {"toLocation": PE}).ok
+    assert sql(srv, "SELECT status, location FROM tote_lots WHERE id=?", (a,)) == [("hold", PE)]
+    assert plain.post("/api/totes/hold", {"ids": [a], "hold": False, "reason": "re-tested"}).ok
+    assert sql(srv, "SELECT status, location FROM tote_lots WHERE id=?", (a,)) == [("in_stock", PE)]
+    assert admin.post("/api/totes/move-bulk", {"ids": [a, b], "toLocation": PA}).ok
+    assert sql(srv, "SELECT status, location FROM tote_lots WHERE id IN (?,?) ORDER BY id", (a, b)) == [("in_stock", PA), ("hold", PA)]
+    # the old name given as a destination = put on hold where it is
+    assert admin.post("/api/totes/%d/move" % a, {"toLocation": "QAQC Hold"}).ok
+    assert sql(srv, "SELECT status, location FROM tote_lots WHERE id=?", (a,)) == [("hold", PA)]
+    # a tote in a run cannot be held or released here (all or nothing)
+    sql(srv, "UPDATE tote_lots SET status='wip' WHERE id=?", (b,))
+    assert admin.post("/api/totes/hold", {"ids": [a, b], "hold": False, "reason": "x y z"}).status == 400
+    assert sql(srv, "SELECT status FROM tote_lots WHERE id=?", (a,)) == [("hold",)]
+
+
+def test_upgrade_moves_totes_off_qaqc_hold_to_where_they_were_and_keeps_them_on_hold():
+    with Server() as s:
+        a = s.admin_client()
+        t1, t2, t3 = harvest_totes(a, 3)
+        # an older database: QAQC Hold on the list, two totes sent there (one by a move, one by a rejection logged in the Stability log), one with no history
+        sql(s, "INSERT OR IGNORE INTO locations (name) VALUES ('QAQC Hold')")
+        sql(s, "INSERT INTO location_moves (entity_type,entity_id,lot,from_location,to_location,moved_date,created_at) VALUES ('tote',?,'x','Dock A','QAQC Hold','2026-06-01','2026-06-01')", (t1,))
+        sql(s, "INSERT INTO tote_stability_log (tote_lot_id,user_name,field,old_value,new_value,created_at) VALUES (?,'NW','Location','Cold','QAQC Hold','2026-06-02')", (t2,))
+        sql(s, "UPDATE tote_lots SET location='QAQC Hold', status='hold' WHERE id IN (?,?)", (t1, t2))
+        sql(s, "UPDATE tote_lots SET location='QAQC Hold', status='in_stock' WHERE id=?", (t3,))
+        sql(s, "DELETE FROM app_flags WHERE key='migrated_qaqc_hold_not_a_location_kw108'")
+        s.restart()
+        got = sql(s, "SELECT id, status, location FROM tote_lots WHERE id IN (?,?,?) ORDER BY id", (t1, t2, t3))
+        site = sql(s, "SELECT name FROM locations WHERE is_processing=1")[0][0]
+        assert got == [(t1, "hold", "Dock A"), (t2, "hold", "Cold"), (t3, "hold", site)]
+        assert not sql(s, "SELECT 1 FROM locations WHERE name='QAQC Hold'")
+        assert sql(s, "SELECT COUNT(*) FROM tote_stability_log WHERE field='Location' AND old_value='QAQC Hold' AND user_name='System'") == [(3,)]
+        assert sql(s, "SELECT COUNT(*) FROM config_log WHERE key='kw108_hold'") == [(2,)]          # the first boot (nothing to move) and this one
 
 
 # ---- PKG-003: 72 at Port Edward, 188 at Port Alberni ----

@@ -83,10 +83,11 @@ def test_a_decision_still_being_made_never_rejects_or_moves_the_tote(srv, admin)
     assert autosave(admin, rid, toteIds=[a, b], feedstockDetails=typed).status == 200
     assert counts(srv, [a, b]) == before                                                                         # still in stock, location unchanged
     assert draft(admin, rid)["feedstockDetails"][str(b)]["decision"] == "rejected"                               # but what was typed is remembered
-    # the explicit save keeps doing what it always did: the rejected tote is pulled out and put on QAQC Hold
+    # the explicit save keeps doing what it always did: the rejected tote is pulled out and put on hold (KW-108: where it is)
+    where = sql(srv, "SELECT location FROM tote_lots WHERE id=?", (b,))[0][0]
     r = admin.put("/api/production/drafts/%d" % rid, {"sku": "KELPIVEX", "toteIds": [a, b], "feedstockDetails": typed, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"})
     assert r.status == 200 and r.json["rejectedToteIds"] == [b], r.text
-    assert sql(srv, "SELECT status, location FROM tote_lots WHERE id=?", (b,)) == [("hold", "QAQC Hold")]
+    assert sql(srv, "SELECT status, location FROM tote_lots WHERE id=?", (b,)) == [("hold", where)]
     assert sql(srv, "SELECT status, run_id FROM tote_lots WHERE id=?", (a,)) == [("wip", rid)]
     assert draft(admin, rid)["toteIds"] == [a]
 

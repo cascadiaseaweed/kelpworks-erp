@@ -203,9 +203,11 @@ def test_hold_and_release_by_update(srv, admin):
     lot, tid = new_lot(admin, location="Dock A")
     assert load(admin, {"lotNumber": lot, "status": "hold"}).status == 200
     t = tote_of(admin, lot)
-    assert (t["status"], t["location"]) == ("hold", "QAQC Hold")
-    p = problems(check(admin, {"lotNumber": lot, "status": "in_stock"}))                  # released without saying where it goes
-    assert list(p) == [(2, "status")]
+    assert (t["status"], t["location"]) == ("hold", "Dock A")                             # KW-108: on hold where it is
+    assert load(admin, {"lotNumber": lot, "status": "in_stock"}).status == 200            # released where it is
+    assert (tote_of(admin, lot)["status"], tote_of(admin, lot)["location"]) == ("in_stock", "Dock A")
+    assert load(admin, {"lotNumber": lot, "location": "QAQC Hold"}).status == 200          # the old name = put on hold, location unchanged
+    assert (tote_of(admin, lot)["status"], tote_of(admin, lot)["location"]) == ("hold", "Dock A")
     assert load(admin, {"lotNumber": lot, "status": "in_stock", "location": "Dock B"}).status == 200
     t = tote_of(admin, lot)
     assert (t["status"], t["location"]) == ("in_stock", "Dock B")

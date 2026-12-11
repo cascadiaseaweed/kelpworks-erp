@@ -62,11 +62,14 @@ def test_every_column_can_be_filled_and_lands_on_the_tote(srv, admin):
     assert len(log) == 1 and "pH 3.8" in log[0]["note"] and "TDS 11.5" in log[0]["note"] and log[0]["by"]
 
 
-def test_a_tote_on_hold_sits_at_qaqc_hold_and_the_reverse(srv, admin):
-    r = load(admin, csv(row(date="2026-08-03", status="hold"), row(date="2026-08-03", loc="QAQC Hold"), row(date="2026-08-03", status="in_stock", loc="Dock")))
+def test_hold_is_a_status_and_qaqc_hold_is_not_a_location(srv, admin):
+    # KW-108: a tote imported on hold keeps the location given; "QAQC Hold" in the location column means on hold, with no location
+    r = load(admin, csv(row(date="2026-08-03", status="hold", loc="Dock"), row(date="2026-08-03", loc="QAQC Hold"), row(date="2026-08-03", status="in_stock", loc="Dock")))
     assert r.status == 200, r.text
     by = {x["lot"]: x for x in admin.get("/api/totes").json["totes"]}
-    assert [(by[l]["status"], by[l]["location"]) for l in r.json["created"]] == [("hold", "QAQC Hold"), ("hold", "QAQC Hold"), ("in_stock", "Dock")]
+    assert [(by[l]["status"], by[l]["location"]) for l in r.json["created"]] == [("hold", "Dock"), ("hold", None), ("in_stock", "Dock")]
+    bad = load(admin, csv(row(date="2026-08-03", status="in_stock", loc="QAQC Hold")))
+    assert bad.status == 400 and [p["column"] for p in bad.json["problems"]] == ["location"]
 
 
 def test_blank_columns_get_the_usual_defaults_and_the_required_ones_are_enough(srv, admin):
@@ -141,7 +144,7 @@ def test_every_problem_is_listed_with_its_row_and_column_and_nothing_is_imported
     before = count_totes(srv)
     text = csv(row(site="", date="2026-08-14"), row(species="ZZ", date="2026-08-14"), row(date="14/08/2026"), row(date="2099-01-01"), row(date="2026-08-14", kg="abc"),
                row(date="2026-08-14", ph="15"), row(date="2026-08-14", orp="abc"), row(date="2026-08-14", tds="101"), row(date="2026-08-14", grind="Chunky"),
-               row(date="2026-08-14", status="consumed"), row(date="2026-08-14", status="hold", loc="Dock"), row(date="2026-08-14", rec="2026-08-01"), row(date="2026-08-14"))
+               row(date="2026-08-14", status="consumed"), row(date="2026-08-14", status="in_stock", loc="QAQC Hold"), row(date="2026-08-14", rec="2026-08-01"), row(date="2026-08-14"))
     r = check(admin, text)
     where, details = problems(r)
     assert r.json["problemCount"] == len(details) and len(details) >= 12

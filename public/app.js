@@ -584,6 +584,8 @@ async function pageStabilized(v) {
     bulkBar.append(
       el('span', {}, el('b', {}, n), ' tote' + (n === 1 ? '' : 's') + ' selected'),
       el('button', { onclick: () => bulkMoveTotes([...selected]) }, 'Move selected'),
+      el('button', { onclick: () => holdTotes(stabCache.filter(t => selected.has(t.id)), true) }, 'Put on hold'),
+      el('button', { onclick: () => holdTotes(stabCache.filter(t => selected.has(t.id)), false) }, 'Release from hold'),
       el('button', { onclick: () => bulkSetTotes([...selected]) }, 'Set values for selected'),
       el('button', { class: 'danger', onclick: () => disposeSimple('tote', [...selected], 'tote') }, 'Dispose / write off'),
       el('button', { class: 'secondary', onclick: () => { selected.clear(); drawStab(); } }, 'Clear'));
@@ -713,6 +715,8 @@ async function pageStabilized(v) {
         ...cols().map(c => el('td', { class: c.key === 'lot' ? 'mono' : (c.center ? 'ctr' : (c.numeric ? 'num' : '')) }, c.cell(t))),
         el('td', {}, presenceBadge('tote:' + t.id), rowActions([
           movable ? ['Move', () => moveTote(t)] : null,
+          t.status === 'in_stock' ? ['Put on hold', () => holdTotes([t], true)] : null,           // KW-108: hold is a status, the tote stays where it is
+          t.status === 'hold' ? ['Release from hold', () => holdTotes([t], false)] : null,
           movable ? ['Update', () => updateCondition(t)] : null,
           ['Label', () => printLabels([toteLabel(t)])],
           ['Report loss', () => newLossReport({ toteId: t.id })],
@@ -803,7 +807,8 @@ function bulkMoveTotes(ids) {
     if (!to) throw new Error('Choose a destination location.');
     const r = await api('POST', '/totes/move-bulk', { ids, toLocation: to, date: body.querySelector('#mb_date').value, note: body.querySelector('#mb_note').value || null });
     State.ref = await api('GET', '/refdata');
-    toast('Moved ' + r.moved + ' tote' + (r.moved === 1 ? '' : 's') + ' to ' + to); render();
+    toast(r.held != null ? 'QAQC Hold is not a location: ' + r.held + ' tote' + (r.held === 1 ? '' : 's') + ' put on hold where they are'
+      : 'Moved ' + r.moved + ' tote' + (r.moved === 1 ? '' : 's') + ' to ' + to); render();
   }, 'Move');
 }
 function bulkSetTotes(ids) {
@@ -826,9 +831,24 @@ function bulkSetTotes(ids) {
     toast('Updated ' + r.updated + ' tote' + (r.updated === 1 ? '' : 's') + (r.unchanged ? ' (' + r.unchanged + ' already had these values)' : '')); render();
   }, 'Set values');
 }
-// KW-51 (administrators): a tote stuck as work in progress -- its run or batch no longer uses it -- is freed, in stock or on QAQC Hold, with a reason that is logged.
+// KW-108: Hold is a STATUS, never a location. Put totes on hold / release them where they are (anyone; a reason is required and goes in each tote's Feedstock Stability log).
+function holdTotes(totes, hold) {
+  const lots = totes.map(t => t.lot);
+  const reason = el('input', { placeholder: hold ? 'e.g. odour out of spec, waiting for QA' : 'e.g. QA re-tested, pH back in range' });
+  modal((hold ? 'Put on hold: ' : 'Release from hold: ') + (lots.length === 1 ? lots[0] : lots.length + ' totes'), el('div', {},
+    el('div', { class: 'help' }, hold
+      ? 'The tote stays where it is; its status becomes Hold, so it cannot be used in a production run or pre-processing batch until it is released.'
+      : 'The tote stays where it is; its status goes back to In stock.'),
+    lots.length > 1 ? el('div', { class: 'help' }, lots.join(', ')) : null,
+    field('Reason (required)', reason)), async () => {
+    if (reason.value.trim().length < 3) throw new Error('Enter the reason.');
+    const r = await api('POST', '/totes/hold', { ids: totes.map(t => t.id), hold, reason: reason.value.trim() });
+    toast((hold ? 'On hold: ' : 'Released: ') + r.changed + ' tote' + (r.changed === 1 ? '' : 's') + (r.unchanged ? ' (' + r.unchanged + ' already ' + (hold ? 'on hold' : 'in stock') + ')' : '')); render();
+  }, hold ? 'Put on hold' : 'Release');
+}
+// KW-51 (administrators): a tote stuck as work in progress -- its run or batch no longer uses it -- is freed, in stock or on hold (where it is), with a reason that is logged.
 function freeTote(t) {
-  const status = selectFrom('', [['in_stock', 'Back in stock'], ['hold', 'QAQC Hold']]);
+  const status = selectFrom('', [['in_stock', 'Back in stock'], ['hold', 'On hold']]);
   const reason = el('input', { placeholder: 'e.g. run PR-… was discarded, the tote was never released' });
   modal('Free tote ' + t.lot, el('div', {},
     el('div', { class: 'help' }, 'This tote is locked as work in progress. Free it only when the run or batch that held it no longer uses it. A tote in a run still being logged is removed from that run. '
@@ -961,7 +981,7 @@ async function updateCondition(t) {
       historical.push(...(r.historical || []));
     }
     const kept = [...new Set(historical)];
-    toast(rejected ? t.lot + ' rejected — moved to QAQC Hold.'
+    toast(rejected ? t.lot + ' rejected — put on hold.'
       : kept.length ? 'Saved. ' + kept.join(', ') + ' kept as a historical reading: a newer reading is on file, so the current value stays.' : 'Feedstock conditions saved for ' + t.lot);
     render();
   }, 'Save & close', { wide: true });
@@ -997,7 +1017,7 @@ async function moveTote(t) {
     if (!to) throw new Error('Choose a destination location.');
     const r = await api('POST', '/totes/' + t.id + '/move', { toLocation: to, date: body.querySelector('#m_date').value, note: body.querySelector('#m_note').value || null });
     State.ref = await api('GET', '/refdata');
-    toast('Moved to ' + r.tote.location); render();
+    toast(/^\s*qaqc hold\s*$/i.test(to) ? 'QAQC Hold is not a location: ' + t.lot + ' put on hold at ' + (r.tote.location || 'its location') : 'Moved to ' + r.tote.location); render();
   }, 'Move');
 }
 async function moveFG(f) {
@@ -4798,10 +4818,10 @@ async function openRun(draftSummary, opts) {
     // WIP, so it can still be unselected right up until the run finishes) —
     // otherwise it's an ordinary in-stock candidate that has to pass the
     // active filters, and any tote already WIP for some *other* run is never
-    // offered here at all, same as one on QAQC Hold.
+    // offered here at all, same as one on hold (KW-108: hold is the status, not a location).
     const rows = totes.filter(t => {
-      if (t.location === 'QAQC Hold') return false;
       if (selected.has(t.id)) return true;
+      if (t.status === 'hold') return false;
       if (t.status === 'wip') return false;
       return (!sp.length || sp.includes(t.species)) &&
         (!stabFilterSel.value || (t.stabilizationMethod || '') === stabFilterSel.value) &&
@@ -4961,8 +4981,8 @@ async function openRun(draftSummary, opts) {
           if (r.rejected) {
             selected.delete(t.id);
             delete feedstockState[t.id];
-            if (idx !== -1) totes[idx] = Object.assign({}, totes[idx], { location: 'QAQC Hold', status: 'hold' });
-            toast(t.lot + ' rejected — moved to QAQC Hold and removed from this run.');
+            if (idx !== -1) totes[idx] = Object.assign({}, totes[idx], { status: 'hold' });
+            toast(t.lot + ' rejected — put on hold and removed from this run.');
             filterTotes();
             renderFeedstockCards();
           } else {
@@ -5189,9 +5209,9 @@ async function openRun(draftSummary, opts) {
         selected.delete(tid);
         delete feedstockState[tid];
         const idx = totes.findIndex(x => x.id === tid);
-        if (idx !== -1) totes[idx] = Object.assign({}, totes[idx], { location: 'QAQC Hold', status: 'hold' });
+        if (idx !== -1) totes[idx] = Object.assign({}, totes[idx], { status: 'hold' });
       });
-      toast(rejectedIds.length + ' tote' + (rejectedIds.length === 1 ? '' : 's') + ' rejected during save and moved to QAQC Hold.');
+      toast(rejectedIds.length + ' tote' + (rejectedIds.length === 1 ? '' : 's') + ' rejected during save and put on hold.');
       renderFeedstockCards();
     }
     totes.forEach((t, idx) => {
@@ -6312,21 +6332,20 @@ async function drawAdminLocations(v) {
     el('div', { class: 'actions' }, el('button', { class: 'secondary', onclick: locationLog }, 'History'), el('button', { onclick: addLocation }, '+ Add location'))));
   v.append(el('div', { class: 'help', style: 'margin:-6px 0 8px' }, 'Where inventory items are kept. Each item shows its stock at every location and the total. Receiving, counting and “used outside production” choose a location; '
     + 'production runs, CIP and pre-processing use the processing site. Switch a location off and it is no longer offered anywhere (totes, finished goods, inventory); '
-    + 'a location that no record has ever named can be deleted. QAQC Hold is how a tote is put on hold, not a place: it is never offered for inventory stock. Every change is logged.'));
+    + 'a location that no record has ever named can be deleted. Hold is a tote status, not a location: a tote on hold keeps its location. Every change is logged.'));
   const set = async (body, msg) => { await api('PUT', '/locations', body); State.ref = await api('GET', '/refdata'); toast(msg); render(); };
   const del = async l => {
     if (!confirm('Delete ' + l.name + ' from the location list? No tote, lot, item or stock record names it.')) return;
     await api('POST', '/locations/delete', { name: l.name }); State.ref = await api('GET', '/refdata'); toast(l.name + ' deleted'); render();
   };
   v.append(table(['Location', 'Items held', 'Records naming it', 'Status', ''], locations.map(l => [
-    el('span', {}, l.name, l.processing ? el('span', { class: 'badge pending_release', style: 'margin-left:6px' }, 'Processing site') : null,
-      l.system ? el('span', { class: 'help', style: 'margin-left:6px' }, 'tote hold status, not for stock') : null), l.itemsHeld, l.records,
+    el('span', {}, l.name, l.processing ? el('span', { class: 'badge pending_release', style: 'margin-left:6px' }, 'Processing site') : null), l.itemsHeld, l.records,
     l.active ? badge('on_hand', 'In use') : badge('disposed', 'Off'),
     rowActions([
-      l.processing || !l.stock ? null : ['Make processing site', () => { if (!confirm('Make ' + l.name + ' the processing site? Production runs, CIP and pre-processing will draw stock there from now on.')) return;
+      l.processing ? null : ['Make processing site', () => { if (!confirm('Make ' + l.name + ' the processing site? Production runs, CIP and pre-processing will draw stock there from now on.')) return;
         return set({ name: l.name, processing: true }, l.name + ' is now the processing site'); }],
-      l.processing || l.system ? null : [l.active ? 'Switch off' : 'Switch on', () => set({ name: l.name, active: !l.active }, l.name + (l.active ? ' switched off' : ' switched on'))],
-      l.processing || l.system || l.records ? null : ['Delete', () => del(l)],
+      l.processing ? null : [l.active ? 'Switch off' : 'Switch on', () => set({ name: l.name, active: !l.active }, l.name + (l.active ? ' switched off' : ' switched on'))],
+      l.processing || l.records ? null : ['Delete', () => del(l)],
     ].filter(Boolean))]), [false, true, true, false, false]));
 }
 function addLocation() {
@@ -7062,7 +7081,7 @@ async function pageConsumables(v) {
 }
 // KW-108: stock of one item at several locations. The item's On hand is the total; each location keeps its own balance. Receive, count and "used outside production"
 // name a location (default the item's own); runs, CIP and pre-processing draw at the processing site (Admin > Locations).
-const activeStockLocations = () => ((State.ref && State.ref.stockLocations) || []).filter(l => l.active && l.stock !== false).map(l => l.name);      // never QAQC Hold (a tote status)
+const activeStockLocations = () => ((State.ref && State.ref.stockLocations) || []).filter(l => l.active).map(l => l.name);
 function stockLocationSelect(c, current) {
   const names = activeStockLocations();
   const pick = current || c.homeLocation || (State.ref && State.ref.processingLocation) || '';
@@ -9997,7 +10016,7 @@ async function openPreprocBatch(id, section) {
   const picks = new Set();
   async function loadPickTotes() {
     const r = await api('GET', '/totes?status=in_stock');
-    pickTotes = r.totes.filter(t => ['Coarse', 'Whole'].includes(t.grind || 'Coarse') && t.location !== 'QAQC Hold');
+    pickTotes = r.totes.filter(t => ['Coarse', 'Whole'].includes(t.grind || 'Coarse') && t.status === 'in_stock');
     drawPick();
   }
   function drawPick() {
@@ -10055,7 +10074,7 @@ async function openPreprocBatch(id, section) {
           const r = await api('POST', '/totes/' + i.toteLotId + '/characterize', vals);
           if (r.rejected) {
             apply(await api('DELETE', '/preproc/' + id + '/inputs/' + i.toteLotId));
-            toast(i.lot + ' rejected — moved to QAQC Hold and removed from this batch.');
+            toast(i.lot + ' rejected — put on hold and removed from this batch.');
             await loadPickTotes(); drawPicked();
           }
         },
@@ -10074,7 +10093,7 @@ async function openPreprocBatch(id, section) {
     pickSummary.innerHTML = ''; pickSummary.append(sl('Totes', B.inputs.length), sl('Input', fmt(kg, 1) + ' kg'), sl('Volume', fmt(vol, 0) + ' L'));
   };
   const sPick = preSection('Feedstock pick list', [
-    el('div', { class: 'help', style: 'margin-bottom:6px' }, 'Only coarse or whole totes in stock (not on QAQC Hold) are offered. Pulled totes are locked to this batch until it is completed or discarded.'),
+    el('div', { class: 'help', style: 'margin-bottom:6px' }, 'Only coarse or whole totes in stock (not on hold) are offered. Pulled totes are locked to this batch until it is completed or discarded.'),
     el('div', { class: 'form-row' }, field('Search', qInp), field('Species', spSel), field('Site', siteSel)),
     pickHost, el('div', { style: 'margin:8px 0' }, addBtn),
     pickSummary, pickedHost],
