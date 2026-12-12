@@ -5192,7 +5192,7 @@ def build_run_summary_pdf(S, logo_path=None):
         for c, i, q, u, lots in S["materials"]:
             mrows.append([(c if c not in seen_cat else " ", {"bold": True}), i, _pf(q, 1 if q % 1 else 0), u, lots or "-"])
             seen_cat.add(c)
-        pdf.table(["Category", "Item", "Used", "Unit", "Supplier lot (KelpWorks lot)"], mrows,
+        pdf.table(["Category", "Item", "Used", "Unit", "Manufacturer lot (KelpWorks lot)"], mrows,
                   [74, 150, 44, 32, 190], ["l", "l", "r", "l", "l"], size=7.2)
         pdf.note("From the inventory ledger for this run (net of refunds); lots as assigned when the stock was used.")
     else:
@@ -5517,7 +5517,8 @@ def migrate(conn):
         if col not in {r["name"] for r in conn.execute("PRAGMA table_info(consumables)")}:
             conn.execute("ALTER TABLE consumables ADD COLUMN %s %s" % (col, decl))
     clcols = {r["name"] for r in conn.execute("PRAGMA table_info(consumable_lots)")}
-    for col, decl in (("receipt_id", "INTEGER REFERENCES inventory_receipts(id)"), ("supplier_item_code", "TEXT"), ("unit_price", "REAL"), ("received_as", "TEXT")):
+    # KW-109: qty_shipped = what the supplier sent (stock unit); qty_received stays what was ACCEPTED into stock. NULL = not recorded (a lot received before KW-109 = all accepted)
+    for col, decl in (("receipt_id", "INTEGER REFERENCES inventory_receipts(id)"), ("supplier_item_code", "TEXT"), ("unit_price", "REAL"), ("received_as", "TEXT"), ("qty_shipped", "REAL")):
         if col not in clcols:
             conn.execute("ALTER TABLE consumable_lots ADD COLUMN %s %s" % (col, decl))
     if "active" not in {r["name"] for r in conn.execute("PRAGMA table_info(sites)")}:        # a site that is not active is not offered for a new tote; its old totes keep it
@@ -7332,7 +7333,8 @@ ARCHIVE_SKELETON = [
 ARCHIVE_README_PATH = "README_Naming-Convention.txt"
 ARCHIVE_INDEX_PATH = "02_Production-Runs/_Index/runs_index.csv"
 RECEIVING_INDEX_PATH = "06_Receiving/_Index/receiving_index.csv"
-RECEIPT_KIND_NAMES = {"invoice": "Invoice", "delivery": "Delivery-Doc", "coa": "CoA", "freight": "Freight-Invoice", "other": "Document"}
+RECEIPT_KIND_NAMES = {"invoice": "Invoice", "delivery": "Delivery-Doc", "coa": "CoA", "freight": "Freight-Invoice", "other": "Document",
+                      "condition": "Arrival-Problem"}      # KW-109: a picture of a problem found on arrival
 ARCHIVE_README = """KelpWorks-Records: folders and file names
 ==========================================
 
@@ -7529,14 +7531,17 @@ def archive_index_csv(rows):
 
 
 def archive_receipt_folder(conn, rc):
-    """(folder, file key) of a delivery in the records library. Fixed the first time one of its documents is archived."""
+    """(folder, file key) of a delivery in the records library. Fixed the first time one of its documents is archived (a folder made before KW-109 never changes).
+    Key = the invoice number, else (KW-109: the Receive window asks for the PO / reference only) "PO-<po number>", else RCPT-<id>; the supplier part only when one was recorded."""
     row = conn.execute("SELECT folder, file_key FROM archive_receipts WHERE receipt_id=?", (rc["id"],)).fetchone()
     if row:
         return row["folder"], row["file_key"]
     day = (rc["received_date"] or "")[:10]
     year, month = (day[:4], day[:7]) if re.match(r"^\d{4}-\d{2}-\d{2}$", day) else ("undated", "undated")
-    key = archive_slug(rc["invoice_no"], 30, "") or "RCPT-%d" % rc["id"]
-    folder = "06_Receiving/%s/%s/%s_%s_%s" % (year, month, day or "undated", archive_slug(rc["supplier"], 24, "Supplier"), key)
+    po = archive_slug(rc["po_number"], 27, "")
+    key = archive_slug(rc["invoice_no"], 30, "") or ("PO-" + po if po else "") or "RCPT-%d" % rc["id"]
+    sup = archive_slug(rc["supplier"], 24, "")
+    folder = "06_Receiving/%s/%s/%s_%s" % (year, month, day or "undated", (sup + "_" + key) if sup else key)
     if conn.execute("SELECT 1 FROM archive_receipts WHERE folder=?", (folder,)).fetchone():
         folder += "-%d" % rc["id"]
     conn.execute("INSERT OR IGNORE INTO archive_receipts (receipt_id, folder, file_key, created_at) VALUES (?,?,?,?)", (rc["id"], folder, key, now_iso()))
@@ -13405,6 +13410,9 @@ class Handler(BaseHTTPRequestHandler):
                 "id": r["id"], "lotCode": r["lot_code"], "consumableId": r["consumable_id"], "item": c["name"] if c else None, "unit": c["unit"] if c else None,
                 "itemNumber": c["item_number"] if c else None, "supplier": r["supplier"], "supplierLot": r["supplier_lot"], "receivedDate": r["received_date"],
                 "expiryDate": exp, "qtyReceived": r["qty_received"], "qtyRemaining": r["qty_remaining"], "poRef": r["po_ref"], "notes": r["notes"],
+                # KW-109: what was shipped vs accepted; `qtyRefused` > 0 = units refused at receipt (never in stock); `refusedAtReceipt` = the whole lot was refused (a zero lot)
+                "qtyShipped": r["qty_shipped"], "qtyRefused": max(0, round(r["qty_shipped"] - r["qty_received"], 6)) if r["qty_shipped"] is not None else 0,
+                "refusedAtReceipt": r["qty_shipped"] is not None and r["qty_shipped"] > 0 and r["qty_received"] == 0,
                 "onHold": bool(r["on_hold"]), "holdReason": r["hold_reason"], "createdBy": r["created_by"], "createdAt": r["created_at"], "usedBy": uses,
                 "expired": days is not None and days < 0, "expiringSoon": days is not None and 0 <= days <= warn and r["qty_remaining"] > 0, "daysToExpiry": days}
 
@@ -13428,7 +13436,7 @@ class Handler(BaseHTTPRequestHandler):
     # ---- deliveries (invoice, PO, order, carrier, documents) and pack sizes ------------------------------------------------ #
     RECEIVE_UNITS = ("kg", "g", "L", "mL", "ea")                 # the stock units a new item can have
     ARRIVAL_CONDITIONS = ("ok", "issue")
-    RECEIPT_DOC_KINDS = ("invoice", "delivery", "coa", "freight", "other")
+    RECEIPT_DOC_KINDS = ("invoice", "delivery", "coa", "freight", "other", "condition")      # condition = a picture of a problem found on arrival (KW-109)
     RECEIPT_FIELDS = (("supplier", "supplier", "Supplier"), ("invoiceNo", "invoice_no", "Invoice number"), ("invoiceDate", "invoice_date", "Invoice date"),
                       ("poNumber", "po_number", "PO number"), ("orderNo", "order_no", "Supplier order number"), ("deliveryDoc", "delivery_doc", "Delivery document number"),
                       ("carrier", "carrier", "Carrier"), ("shipDate", "ship_date", "Ship date"), ("arrivalCondition", "arrival_condition", "Condition on arrival"),
@@ -13805,17 +13813,18 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(404, "Item not found")
         lines = d.get("lines")
         if not lines:
-            lines = [{k: d.get(k) for k in ("qty", "packs", "packId", "newPack", "supplierLot", "expiryDate", "unitPrice", "priceBasis", "supplierItemCode")}]
+            lines = [{k: d.get(k) for k in ("qty", "packs", "packId", "newPack", "supplierLot", "expiryDate", "unitPrice", "priceBasis", "supplierItemCode", "shipped")}]
         if not isinstance(lines, list) or len(lines) > 50:
             raise ApiError(400, "Send between 1 and 50 lots")
         received = self._iso_date(d.get("receivedDate"), "received date") or today_iso()
         if received > today_iso():
             raise ApiError(400, "The received date cannot be in the future")
-        packaging = bool(c["is_container"])                    # packaging has no supplier lot on its invoice: the invoice number stands in
+        packaging = bool(c["is_container"])                    # packaging has no manufacturer lot printed on it: the PO (else the invoice) number stands in
         d = dict(d, supplier=self._approved_supplier(conn, c, d.get("supplier")))      # KW-23: from the item's approved list, spelled as stored (blank stays blank)
         inv = (str(d.get("invoiceNo") or "")).strip()
+        po_in = (str(d.get("poNumber") if d.get("poNumber") is not None else (d.get("poRef") or ""))).strip()
         who = user["name"] if user else None
-        prepared = []
+        prepared, short = [], []
         for i, ln in enumerate(lines, 1):
             where = (" (lot %d)" % i) if len(lines) > 1 else ""
             pack, packs, qty = None, None, None
@@ -13826,20 +13835,28 @@ class Handler(BaseHTTPRequestHandler):
                 pack = conn.execute("SELECT * FROM consumable_packs WHERE id=? AND consumable_id=?", (ln.get("packId"), cid)).fetchone()
                 if not pack:
                     raise ApiError(400, "That pack size does not belong to this item" + where)
+            per = pack["qty_per_pack"] if pack else 1
             if pack:
                 packs = numn(ln.get("packs"))
-                if packs is None or packs <= 0:
-                    raise ApiError(400, "Enter how many packs were received" + where)
-                qty = round(packs * pack["qty_per_pack"], 6)
+                qty = None if packs is None else round(packs * per, 6)
             else:
                 qty = numn(ln.get("qty"))
-            if qty is None or qty <= 0:
-                raise ApiError(400, "Enter a quantity greater than 0" + where)
+            # KW-109: `qty` / `packs` = ACCEPTED into stock; `shipped` (same basis: packs when a pack is chosen) = what the supplier sent, blank = the same as accepted
+            shipped_in = numn(ln.get("shipped")) if ln.get("shipped") not in (None, "") else None
+            if shipped_in is not None and shipped_in < 0:
+                raise ApiError(400, "The quantity shipped cannot be negative" + where)
+            shipped = round(shipped_in * per, 6) if shipped_in is not None else None
+            if qty is None or qty < 0 or (qty == 0 and not shipped):
+                raise ApiError(400, ("Enter how many packs were accepted" if pack else "Enter the quantity accepted") + " (more than 0, or 0 when every unit shipped was refused)" + where)
+            if shipped is not None and qty > shipped + 1e-9:
+                raise ApiError(400, "More was accepted than was shipped" + where)
+            if shipped is not None and qty < shipped - 1e-9:
+                short.append(i)
             supplier_lot = (str(ln.get("supplierLot") or "")).strip()
             if not supplier_lot:
                 if not packaging:
-                    raise ApiError(400, "Enter the supplier's lot number (it is printed on the package)" + where)
-                supplier_lot = ("INV " + inv) if inv else "(none)"
+                    raise ApiError(400, "Enter the manufacturer's lot number (it is printed on the package)" + where)
+                supplier_lot = ("PO " + po_in) if po_in else (("INV " + inv) if inv else "(none)")
             expiry = self._iso_date(ln.get("expiryDate"), "expiry date")
             if expiry and expiry < received:
                 raise ApiError(400, "The expiry date is before the received date" + where)
@@ -13854,7 +13871,10 @@ class Handler(BaseHTTPRequestHandler):
             if line_total is not None and line_total < 0:
                 raise ApiError(400, "The line amount cannot be negative" + where)
             prepared.append((qty, supplier_lot[:80], expiry, unit_price, (str(ln.get("supplierItemCode") or "")).strip()[:60] or None, as_text,
-                             invoice_text(ln.get("invoiceDescription"), 200), line_total))
+                             invoice_text(ln.get("invoiceDescription"), 200), line_total, shipped if shipped is not None else qty))
+        if short and not (d.get("arrivalCondition") == "issue" and (str(d.get("conditionNote") or "")).strip()):
+            raise ApiError(400, "Less was accepted than was shipped (%s): set Condition on arrival to Problem and describe what was refused and why"
+                           % ("lot " + ", ".join(map(str, short)) if len(lines) > 1 else "this lot"), "refusal_needs_problem")
         rid = self._receipt_for(conn, user, dict(d, receivedDate=received), received)
         po = (str(d.get("poNumber") if d.get("poNumber") is not None else (d.get("poRef") or ""))).strip() or None
         read_id = d.get("readId")
@@ -13865,19 +13885,22 @@ class Handler(BaseHTTPRequestHandler):
                 self._receipt_log(conn, rid, "Filled from document", None, "read #%d (%s)" % (rd["id"], rd["reader"]), None, user)
         made = []
         loc = self._stock_location(conn, c, d.get("location"))                    # KW-108: where the delivery is put away
-        for qty, supplier_lot, expiry, unit_price, item_code, as_text, inv_desc, line_total in prepared:
+        for qty, supplier_lot, expiry, unit_price, item_code, as_text, inv_desc, line_total, shipped in prepared:
             base = "%s-%s" % (c["item_number"] or "ITEM%d" % c["id"], received.replace("-", ""))
             n = conn.execute("SELECT COUNT(*) FROM consumable_lots WHERE lot_code LIKE ?", (base + "-%",)).fetchone()[0] + 1
             while conn.execute("SELECT 1 FROM consumable_lots WHERE lot_code=?", ("%s-%02d" % (base, n),)).fetchone():
                 n += 1
             code = "%s-%02d" % (base, n)
             cur = conn.execute(
-                "INSERT INTO consumable_lots (consumable_id,lot_code,supplier,supplier_lot,received_date,expiry_date,qty_received,qty_remaining,po_ref,notes,created_by,created_at,receipt_id,supplier_item_code,unit_price,received_as,invoice_description,line_total)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO consumable_lots (consumable_id,lot_code,supplier,supplier_lot,received_date,expiry_date,qty_received,qty_remaining,po_ref,notes,created_by,created_at,receipt_id,supplier_item_code,unit_price,received_as,invoice_description,line_total,qty_shipped)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (cid, code, (d.get("supplier") or "").strip() or None, supplier_lot, received, expiry, qty, qty, po, (d.get("notes") or "").strip() or None, who, now_iso(),
-                 rid, item_code, unit_price, as_text, inv_desc, line_total))
-            self._consume(conn, cid, qty, "Received (lot %s, supplier lot %s)" % (code, supplier_lot[:40]), code, who, location=loc)
-            self._lot_log(conn, cur.lastrowid, "received", "%s %s%s" % (qty, c["unit"], (" (" + as_text + ")") if as_text else ""), None, user)
+                 rid, item_code, unit_price, as_text, inv_desc, line_total, shipped))
+            if qty > 0:                                                            # KW-109: a lot refused in full is kept (a zero lot) and moves no stock
+                self._consume(conn, cid, qty, "Received (lot %s, manufacturer lot %s)" % (code, supplier_lot[:40]), code, who, location=loc)
+            refused = round(shipped - qty, 6)
+            self._lot_log(conn, cur.lastrowid, "received", "%s %s%s%s" % (qty, c["unit"], (" (" + as_text + ")") if as_text else "",
+                          ("; shipped %g, %g refused at receipt" % (shipped, refused)) if refused > 0 else ""), None, user)
             made.append(cur.lastrowid)
         lots_out = [self._lot_public(conn, conn.execute("SELECT * FROM consumable_lots WHERE id=?", (i,)).fetchone()) for i in made]
         return {"lot": lots_out[0], "lots": lots_out, "receiptId": rid, "onHand": conn.execute("SELECT on_hand FROM consumables WHERE id=?", (cid,)).fetchone()["on_hand"]}
@@ -14108,7 +14131,7 @@ class Handler(BaseHTTPRequestHandler):
                 if "supplierLot" in d:
                     new["supplier_lot"] = (d.get("supplierLot") or "").strip()
                     if not new["supplier_lot"]:
-                        raise ApiError(400, "The supplier lot number cannot be blank")
+                        raise ApiError(400, "The manufacturer lot number cannot be blank")
                 if "expiryDate" in d:
                     new["expiry_date"] = self._iso_date(d.get("expiryDate"), "expiry date")
                     if new["expiry_date"] and new["expiry_date"] < lot["received_date"]:
@@ -14121,7 +14144,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._lot_public(conn, lot)
                 if not reason:
                     raise ApiError(400, "Enter the reason for the change")
-                labels = {"supplier": "Supplier", "supplier_lot": "Supplier lot", "expiry_date": "Expiry date", "po_ref": "PO / reference", "notes": "Notes",
+                labels = {"supplier": "Supplier", "supplier_lot": "Manufacturer lot", "expiry_date": "Expiry date", "po_ref": "PO / reference", "notes": "Notes",
                           "on_hold": "On hold", "hold_reason": "Hold reason"}
                 for k, old, nv in changes:
                     if k != "hold_reason":
