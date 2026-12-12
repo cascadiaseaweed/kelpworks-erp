@@ -11010,13 +11010,6 @@ class Handler(BaseHTTPRequestHandler):
                     "SELECT * FROM location_moves WHERE entity_type=? AND entity_id=? "
                     "ORDER BY moved_date DESC, id DESC", (etype, eid))]
 
-    def _unique_fg_lot(self, conn, base):
-        cand, n = base, 1
-        while conn.execute("SELECT 1 FROM fg_lots WHERE fg_lot_number=?", (cand,)).fetchone():
-            n += 1
-            cand = "%s#%d" % (base, n)
-        return cand
-
     # ---- Production Log Summary (PDF) data ------------------------------------------------- #
     def _run_summary_data(self, conn, rid, user):
         r = conn.execute("SELECT * FROM production_runs WHERE id=?", (rid,)).fetchone()
@@ -18709,8 +18702,10 @@ class Handler(BaseHTTPRequestHandler):
                             conn.execute("UPDATE fg_lots SET qty=qty+? WHERE id=?", (qty, twin["id"]))
                             dest_id = twin["id"]
                         else:
-                            base = "%s-%s" % (it["fg_lot_number"], "".join(c for c in to if c.isalnum())[:6].upper() or "MOV")
-                            new_lot = self._unique_fg_lot(conn, base)
+                            # KW-108 (N. Wrana 2026-12-12): the moved units are numbered like every other split, <original lot>-n, counted on the ORIGINAL lot (the number
+                            # on the containers). The location is a column, never part of the number (it used to append the place: "-PORTAL"); rows already numbered that way keep it.
+                            root = conn.execute("SELECT * FROM fg_lots WHERE id=?", (it["parent_lot_id"],)).fetchone() if it["parent_lot_id"] else None
+                            new_lot = self._child_lot_number(conn, root or it)
                             cur = conn.cursor()
                             cur.execute(
                                 "INSERT INTO fg_lots (fg_lot_number,sku_code,run_id,package_size,qty,"

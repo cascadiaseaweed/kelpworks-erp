@@ -352,3 +352,23 @@ def test_move_windows_offer_only_list_locations_and_finished_goods_edit_is_units
     assert "['Edit', () => editFG" not in src and "['Edit units', () => editFG(f)]" in src
     assert "['Put on hold', () => holdFG([f], true)]" in src and "['Release from hold', () => holdFG([f], false)]" in src
     assert "api('POST', '/fg/hold'" in src and "drawAdminFgReasons(v)" in src
+
+
+def test_a_partial_move_numbers_the_moved_units_like_every_other_split(srv, admin):
+    """KW-108 (N. Wrana 2026-12-12): moving part of a finished-goods lot gives the moved units <original lot>-n, counted on the original lot (the number on the
+    containers); the destination is a column, never part of the number (it used to be appended: "-PORTAL"). More units to the same place join that row."""
+    admin.post("/api/locations", {"name": "Kodiak Yard"})
+    rid = finished_run(admin, pack=(("New 1,000 L IBC Tote", 5),))
+    lot = lots_of(srv, rid)[0]
+    assert lot["qty"] == 5
+    assert admin.post("/api/fg/%d/move" % lot["id"], {"toLocation": "Port Alberni", "qty": 2}).ok
+    assert admin.post("/api/fg/%d/move" % lot["id"], {"toLocation": "Port Alberni", "qty": 1}).ok         # joins the row already there
+    assert admin.post("/api/fg/%d/move" % lot["id"], {"toLocation": "Kodiak Yard", "qty": 1}).ok
+    rows = {r[0]: r[1:] for r in sql(srv, "SELECT fg_lot_number, qty, location, parent_lot_id FROM fg_lots WHERE run_id=?", (rid,))}
+    n = lot["number"]
+    assert rows == {n: (1.0, "Port Edward Facility", None), n + "-1": (3.0, "Port Alberni", lot["id"]), n + "-2": (1.0, "Kodiak Yard", lot["id"])}
+    child = sql(srv, "SELECT id FROM fg_lots WHERE fg_lot_number=?", (n + "-1",))[0][0]
+    assert admin.post("/api/fg/%d/move" % child, {"toLocation": "Kodiak Yard", "qty": 1}).ok              # part of a split row: still counted on the original
+    assert admin.post("/api/fg/%d/move" % child, {"toLocation": "Port Edward Facility", "qty": 1}).ok
+    numbers = [r[0] for r in sql(srv, "SELECT fg_lot_number FROM fg_lots WHERE run_id=? ORDER BY id", (rid,))]
+    assert numbers == [n, n + "-1", n + "-2"] and not any(x.upper().endswith(("PORTAL", "KODIAK", "PORTED")) for x in numbers)
