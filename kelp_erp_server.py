@@ -1054,6 +1054,21 @@ CREATE TABLE IF NOT EXISTS sample_containers (
     created_at  TEXT NOT NULL
 );
 
+-- KW-108: why the units on hand of a finished-goods lot are changed by hand (Finished Goods > Edit, the only thing that window changes).
+-- CONFIGURATION: an administrator maintains the list (Admin > Finished-goods unit changes; every change is a config_log line, area
+-- 'fg-adjust-reason'); never deleted, switched off instead. `key` marks the standard reasons. needs_loss_report = the change must name a
+-- loss report (LR-...); needs_note = a note is required. The audit event of a change stores the reason NAME as it was.
+CREATE TABLE IF NOT EXISTS fg_adjust_reasons (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    key               TEXT UNIQUE,
+    name              TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    needs_loss_report INTEGER NOT NULL DEFAULT 0,
+    needs_note        INTEGER NOT NULL DEFAULT 0,
+    active            INTEGER NOT NULL DEFAULT 1,
+    sort_order        INTEGER NOT NULL DEFAULT 0,
+    created_at        TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS consumable_txns (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     consumable_id INTEGER NOT NULL REFERENCES consumables(id),
@@ -2580,6 +2595,7 @@ def init_db():
             ensure_stock_locations(conn)
             ensure_hold_not_a_location(conn)
             ensure_glenwood_retired(conn)
+            ensure_fg_adjust_reasons(conn)
             ensure_sds_supplier_links(conn)
             ensure_grade_rules(conn)
             ensure_loss_causes(conn)
@@ -6280,6 +6296,37 @@ def ensure_hold_not_a_location(conn):
     run_once(conn, "qaqc_hold_not_a_location_kw108", apply)
 
 
+# KW-108 (decision N. Wrana 2026-12-12): the reasons a finished-goods lot's units on hand may be changed by hand. Location = Move, quality = Put on
+# hold / Release from hold, units sold = a shipment, a packaging entry error = Amend run, the SKU = Assign SKU: none of those is a reason here.
+STANDARD_FG_ADJUST_REASONS = [
+    # (key, name, needs loss report, needs note)
+    ("count", "Stocktake count correction", 0, 0),
+    ("loss", "Damaged or lost", 1, 0),
+    ("internal", "Internal use (R&D, field trial, promotional or grower samples)", 0, 1),
+    ("return", "Customer return after delivery", 0, 1),
+    ("disposed", "Disposed (expired or out of spec)", 0, 1),
+    ("other", "Other", 0, 1),
+]
+
+
+def ensure_fg_adjust_reasons(conn):
+    """KW-108: the standard reasons exist (found by key, so a renamed or switched-off one is left as the administrator set it)."""
+    for i, (key, name, loss, note) in enumerate(STANDARD_FG_ADJUST_REASONS):
+        if conn.execute("SELECT 1 FROM fg_adjust_reasons WHERE key=?", (key,)).fetchone():
+            continue
+        if conn.execute("SELECT 1 FROM fg_adjust_reasons WHERE name=? COLLATE NOCASE", (name,)).fetchone():
+            conn.execute("UPDATE fg_adjust_reasons SET key=? WHERE name=? COLLATE NOCASE AND key IS NULL", (key, name))
+            continue
+        conn.execute("INSERT INTO fg_adjust_reasons (key, name, needs_loss_report, needs_note, active, sort_order, created_at) VALUES (?,?,?,?,1,?,?)",
+                     (key, name, loss, note, (i + 1) * 10, now_iso()))
+
+
+def fg_adjust_reasons_list(conn, active_only=False):
+    return [{"id": r["id"], "key": r["key"], "name": r["name"], "needsLossReport": bool(r["needs_loss_report"]), "needsNote": bool(r["needs_note"]),
+             "active": bool(r["active"]), "sortOrder": r["sort_order"]}
+            for r in conn.execute("SELECT * FROM fg_adjust_reasons" + (" WHERE active=1" if active_only else "") + " ORDER BY sort_order, name")]
+
+
 GLENWOOD_LOCATION, GLENWOOD_TO = "Glenwood Warehouse", "Port Alberni"
 
 
@@ -9802,6 +9849,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.route_loss_causes(method, seg, conn, user)
         if seg[:2] == ["api", "sample-containers"]:
             return self.route_sample_containers(method, seg, conn, user)
+        if seg[:2] == ["api", "fg-adjust-reasons"]:
+            return self.route_fg_adjust_reasons(method, seg, conn, user)
         if seg[:2] == ["api", "locations"]:
             return self.route_locations(method, seg, conn, user)
         if seg == ["api", "requisition-contact"] and method == "GET":
@@ -10096,6 +10145,7 @@ class Handler(BaseHTTPRequestHandler):
                 "sopSpots": list(SOP_SPOT_INFO.values()), "sopLinks": self._sop_links_by_spot(conn),
                 "settings": get_settings(conn), "containers": containers, "containerAliases": container_name_aliases(conn),
                 "sampleContainers": sample_containers_list(conn),
+                "fgAdjustReasons": fg_adjust_reasons_list(conn, active_only=True),
                 "stockLocations": self._locations_list(conn), "processingLocation": processing_location(conn),
                 "qcFields": qc_fields, "requiredFields": required_keys_by_stage(),
                 "lossStages": LOSS_STAGES, "lossKinds": [{"code": c, "name": n, "unit": u} for c, n, u in LOSS_KINDS], "lossDisposal": LOSS_DISPOSAL,
@@ -11901,6 +11951,57 @@ class Handler(BaseHTTPRequestHandler):
                 "SELECT field, old_value AS old, new_value AS new, changed_by AS by, changed_at AS at FROM config_log WHERE area='sample-container' AND key=? ORDER BY id",
                 (seg[2],))]}
         raise ApiError(404, "Unknown sample container endpoint")
+
+    def route_fg_adjust_reasons(self, method, seg, conn, user):
+        """KW-108: the reasons a finished-goods lot's units on hand may be changed by hand. Everyone reads; an administrator adds, renames, switches
+        off (never deletes) and sets whether a reason needs a loss report / a note. Every change is a config_log line (area fg-adjust-reason)."""
+        def log(key, field, old, new):
+            conn.execute("INSERT INTO config_log (area,key,field,old_value,new_value,changed_by,changed_at) VALUES ('fg-adjust-reason',?,?,?,?,?,?)",
+                         (str(key), field, old, new, user["name"] if user else None, now_iso()))
+
+        def fields(d, base):
+            name = (d.get("name") if "name" in d else base["name"]) or ""
+            name = " ".join(str(name).split())
+            if not name or len(name) > 120:
+                raise ApiError(400, "Enter the reason's name (at most 120 characters)")
+            flag = lambda k, col: (1 if d[k] in (True, 1, "1", "true") else 0) if k in d else base[col]
+            return {"name": name, "needs_loss_report": flag("needsLossReport", "needs_loss_report"), "needs_note": flag("needsNote", "needs_note"),
+                    "active": flag("active", "active")}
+
+        if seg == ["api", "fg-adjust-reasons"] and method == "GET":
+            return {"reasons": fg_adjust_reasons_list(conn)}
+        if seg == ["api", "fg-adjust-reasons"] and method == "POST":
+            self._require_admin(user)
+            new = fields(self._body_json(), {"name": None, "needs_loss_report": 0, "needs_note": 0, "active": 1})
+            if conn.execute("SELECT 1 FROM fg_adjust_reasons WHERE name=? COLLATE NOCASE", (new["name"],)).fetchone():
+                raise ApiError(409, "That reason is already on the list")
+            top = conn.execute("SELECT COALESCE(MAX(sort_order),0) m FROM fg_adjust_reasons").fetchone()["m"]
+            cur = conn.execute("INSERT INTO fg_adjust_reasons (name, needs_loss_report, needs_note, active, sort_order, created_at) VALUES (?,?,?,1,?,?)",
+                               (new["name"], new["needs_loss_report"], new["needs_note"], top + 10, now_iso()))
+            log(cur.lastrowid, "Added", None, new["name"])
+            return {"reasons": fg_adjust_reasons_list(conn)}
+        if len(seg) == 3 and seg[2].isdigit() and method == "PUT":
+            self._require_admin(user)
+            r = conn.execute("SELECT * FROM fg_adjust_reasons WHERE id=?", (int(seg[2]),)).fetchone()
+            if not r:
+                raise ApiError(404, "Reason not found")
+            new = fields(self._body_json(), r)
+            if new["name"].lower() != r["name"].lower() and conn.execute(
+                    "SELECT 1 FROM fg_adjust_reasons WHERE name=? COLLATE NOCASE AND id!=?", (new["name"], r["id"])).fetchone():
+                raise ApiError(409, "That reason is already on the list")
+            yn = lambda v: "yes" if v else "no"
+            for col, label, show in (("name", "Name", str), ("needs_loss_report", "Needs a loss report", yn), ("needs_note", "Needs a note", yn), ("active", "Active", yn)):
+                if new[col] != r[col]:
+                    log(r["id"], label, show(r[col]), show(new[col]))
+            conn.execute("UPDATE fg_adjust_reasons SET name=?, needs_loss_report=?, needs_note=?, active=? WHERE id=?",
+                         (new["name"], new["needs_loss_report"], new["needs_note"], new["active"], r["id"]))
+            return {"reasons": fg_adjust_reasons_list(conn)}
+        if seg == ["api", "fg-adjust-reasons", "log"] and method == "GET":
+            self._require_admin(user)
+            return {"log": [dict(x) for x in conn.execute(
+                "SELECT c.key AS id, r.name AS reason, c.field, c.old_value AS old, c.new_value AS new, c.changed_by AS by, c.changed_at AS at FROM config_log c "
+                "LEFT JOIN fg_adjust_reasons r ON CAST(r.id AS TEXT)=c.key WHERE c.area='fg-adjust-reason' ORDER BY c.id DESC")]}
+        raise ApiError(404, "Unknown finished-goods reason endpoint")
 
     # ---- Samples: catalogue, retention inventory, cart, lab requisitions ---------------- #
     SAMPLE_SQL = (
@@ -18439,69 +18540,103 @@ class Handler(BaseHTTPRequestHandler):
         return self._finalize_run(conn, self._body_json(), existing=existing, user=user)
 
     # ---- finished goods --------------------------------------------------- #
-    FG_EDIT_STATUSES = ("on_hand", "hold", "sold")
 
     def _edit_fg_lot(self, conn, it, user):
-        """PUT /api/fg/:id. Status and units on hand decide whether and how much product can be sold, so a change needs a
-        manager (hold / un-hold: a Quality Manager; units, on-hand <-> sold: a Production or Quality Manager), a reason, and is
-        written to the audit chain. A lot's location may be changed by anyone (and goes in the move log)."""
+        """PUT /api/fg/:id {qty, reasonId, note?, lossReportNo?} (KW-108, decision N. Wrana 2026-12-12): Edit changes ONLY the units on hand, for a reason
+        from the administrator's list (`fg_adjust_reasons`; a reason may need a loss report and / or a note). A Production or Quality Manager; written to the
+        audit chain (`fg_lot_edited`, with the reason as it was named). Everything else has its own place: location = Move, quality = Put on hold / Release
+        from hold, units sold = a shipment, a packaging error = Amend run, the SKU = Assign SKU. Sending the current status / location / TDS / pH is not a change."""
         d = self._body_json()
-        if d.get("location"):
-            self._ensure_location(conn, d.get("location"))
-        changes = {}
         if "status" in d and d["status"] != it["status"]:
-            new_status = d["status"]
-            if new_status not in self.FG_EDIT_STATUSES:
-                raise ApiError(400, "Status must be On hand, Hold or Sold (Pending Release and Disposed are set by their own processes)")
-            if it["status"] not in self.FG_EDIT_STATUSES:
-                label = "Pending Release" if it["status"] == "pending_release" else it["status"].replace("_", " ")
-                raise ApiError(400, "This lot is %s: its status cannot be changed here" % label + (
-                    " - use Product Release to review and release it" if it["status"] == "pending_release" else ""))
-            run_state = conn.execute("SELECT release_state FROM production_runs WHERE id=?", (it["run_id"],)).fetchone()
-            run_state = run_state["release_state"] if run_state else None
-            if new_status == "on_hand" and run_state not in (None, "legacy", "released"):
-                raise ApiError(400, "This lot's production run has not been released - use Product Release")
-            changes["status"] = (it["status"], new_status)
-        if "qty" in d:
-            new_qty = numn(d["qty"])
-            if new_qty is None or new_qty != new_qty or new_qty in (float("inf"), float("-inf")) or new_qty < 0:
-                raise ApiError(400, "Units on hand must be a number, zero or more")
-            if new_qty != it["qty"]:
-                changes["qty"] = (it["qty"], new_qty)
+            raise ApiError(400, "A lot's status is not changed here: use Put on hold / Release from hold for a quality problem; a lot is sold by a shipment", "use_hold_or_shipment")
+        if "location" in d and ((d["location"] or "").strip() or None) != it["location"]:
+            raise ApiError(400, "A lot's location is not changed here: use Move", "use_move")
         if "tds" in d or "ph" in d:       # KW-31: TDS and pH are the run's actual final QC values and are not typed here
             if numn(d.get("tds", it["tds"])) != it["tds"] or numn(d.get("ph", it["ph"])) != it["ph"]:
                 raise ApiError(400, "A lot's TDS and pH are the run's final Packaging QC Check results and cannot be changed here - amend the run to correct them")
-        new_loc = it["location"]
-        if "location" in d and (d["location"] or None) != it["location"]:
-            new_loc = (d["location"] or "").strip() or None
-        capacity = None
-        if changes:
-            hold_involved = "status" in changes and "hold" in changes["status"]
-            if hold_involved:
-                self._require_quality_manager(user, "place a finished-goods lot on hold or release it from hold")
-            elif not self._is_manager(user):
-                raise ApiError(403, "Only a Production Manager or Quality Manager can change a lot's status or units on hand")
-            reason = (d.get("reason") or "").strip()
-            if len(reason) < 3:
-                raise ApiError(400, "Enter the reason for this change (it is recorded in the audit trail)")
-            capacity = "Quality Manager" if self._is_quality_manager(user) else "Production Manager"
-            if "status" in changes and changes["status"] == ("hold", "on_hand"):
-                # KW-94: product on hold goes back on sale only when the run conforms again -- the same rule as Release from hold (a released run; a grandfathered one has no results to judge)
+        if "qty" not in d:
+            return {"fg": fg_public_list(conn, [it])[0]}
+        new_qty = numn(d["qty"])
+        if new_qty is None or new_qty != new_qty or new_qty in (float("inf"), float("-inf")) or new_qty < 0:
+            raise ApiError(400, "Units on hand must be a number, zero or more")
+        if new_qty == it["qty"]:
+            return {"fg": fg_public_list(conn, [it])[0]}
+        if not self._is_manager(user):
+            raise ApiError(403, "Only a Production Manager or Quality Manager can change a lot's units on hand")
+        if it["status"] == "disposed":
+            raise ApiError(400, "This lot was disposed of: its units cannot be changed")
+        try:
+            reason = conn.execute("SELECT * FROM fg_adjust_reasons WHERE id=? AND active=1", (int(d.get("reasonId")),)).fetchone()
+        except (TypeError, ValueError):
+            reason = None
+        if not reason:
+            raise ApiError(400, "Choose the reason for the change from the list", "reason_required")
+        note = " ".join(str(d.get("note") or "").split())
+        if reason["needs_note"] and len(note) < 3:
+            raise ApiError(400, "Enter a note: the reason '%s' needs one" % reason["name"], "note_required")
+        loss_no = (str(d.get("lossReportNo") or "")).strip().upper()
+        if reason["needs_loss_report"]:
+            lr = conn.execute("SELECT report_no FROM loss_reports WHERE UPPER(report_no)=?", (loss_no,)).fetchone() if loss_no else None
+            if not lr:
+                raise ApiError(400, "Name the loss report (LR-...) for this change: report the loss first (Losses tab or the run's Report a loss)", "loss_report_required")
+            loss_no = lr["report_no"]
+        else:
+            loss_no = None
+        capacity = "Quality Manager" if self._is_quality_manager(user) else "Production Manager"
+        comment = reason["name"] + (" - " + note if note else "") + (" (%s)" % loss_no if loss_no else "")
+        conn.execute("UPDATE fg_lots SET qty=? WHERE id=?", (new_qty, it["id"]))
+        release_log(conn, it["run_id"] or 0, "fg_lot_edited", user, capacity=capacity,
+                    meaning="Finished-goods lot %s edited: qty." % it["fg_lot_number"], comment=comment,
+                    detail={"lot": it["fg_lot_number"], "changes": {"qty": {"from": it["qty"], "to": new_qty}},
+                            "reason": reason["name"], "reasonKey": reason["key"], "note": note or None, "lossReport": loss_no})
+        return {"fg": fg_public_list(conn, [conn.execute("SELECT * FROM fg_lots WHERE id=?", (it["id"],)).fetchone()])[0]}
+
+    def _set_fg_hold(self, conn, user, d):
+        """POST /api/fg/hold {ids, hold, reason} (KW-108): put finished-goods lots on hold for a quality problem, or release them from hold. A Quality Manager only,
+        a reason (3+ characters), On hand <-> Hold only, all or nothing; the location never changes. Releasing a lot of a RELEASED run needs its release gate to
+        pass (KW-94, no override; a grandfathered run has no results to judge); a lot whose run is not released goes back through Product Release. One
+        `fg_lot_edited` audit event per lot (`detail.via = hold_button`), which the lot's hold explanation reads."""
+        self._require_quality_manager(user, "put a finished-goods lot on hold or release it from hold")
+        hold = d.get("hold") in (True, 1, "1", "true")
+        reason = " ".join(str(d.get("reason") or "").split())
+        if len(reason) < 3:
+            raise ApiError(400, "Enter the reason (it is recorded in the audit trail)")
+        try:
+            ids = list(dict.fromkeys(int(x) for x in (d.get("ids") or [])))
+        except (TypeError, ValueError):
+            raise ApiError(400, "The lot selection is not valid")
+        if not ids:
+            raise ApiError(400, "Select at least one finished-goods lot")
+        want, frm = ("hold", "on_hand") if hold else ("on_hand", "hold")
+        lots, bad = [], []
+        for fid in ids:
+            it = conn.execute("SELECT * FROM fg_lots WHERE id=?", (fid,)).fetchone()
+            if not it:
+                raise ApiError(404, "A selected lot no longer exists")
+            if it["status"] not in (want, frm):
+                label = "Pending Release (use Product Release)" if it["status"] == "pending_release" else it["status"].replace("_", " ")
+                bad.append("%s is %s" % (it["fg_lot_number"], label))
+            lots.append(it)
+        if bad:
+            raise ApiError(400, "Only lots that are %s can be %s: %s. Nothing was changed." % ("On hand" if hold else "on Hold", "put on hold" if hold else "released", "; ".join(bad)))
+        capacity = "Quality Manager"
+        changed = []
+        for it in [x for x in lots if x["status"] == frm]:
+            if not hold:
                 run = conn.execute("SELECT * FROM production_runs WHERE id=?", (it["run_id"],)).fetchone() if it["run_id"] else None
+                if run and run["release_state"] not in ("legacy", "released"):
+                    raise ApiError(400, "%s: its production run has not been released - use Product Release. Nothing was changed." % it["fg_lot_number"])
                 problems = release_conformance_problems(conn, run) if run and run["release_state"] == "released" else None
                 if problems:
-                    raise ApiError(409, "This lot cannot be released from hold - the release gate is not met: " + "; ".join(problems)
-                                   + ". Enter or correct the lab results with the run's Lab results button.", "release_gate")
-        conn.execute("UPDATE fg_lots SET qty=?, status=?, location=? WHERE id=?",
-                     (changes["qty"][1] if "qty" in changes else it["qty"], changes["status"][1] if "status" in changes else it["status"], new_loc, it["id"]))
-        if new_loc != it["location"]:
-            self._log_move(conn, "fg", it["id"], it["fg_lot_number"], it["location"], new_loc, it["qty"], today_iso(), "Edited")
-        if changes:
+                    raise ApiError(409, "%s cannot be released from hold - the release gate is not met: %s. Enter or correct the lab results with the run's Lab results button. Nothing was changed."
+                                   % (it["fg_lot_number"], "; ".join(problems)), "release_gate")
+            conn.execute("UPDATE fg_lots SET status=? WHERE id=?", (want, it["id"]))
             release_log(conn, it["run_id"] or 0, "fg_lot_edited", user, capacity=capacity,
-                        meaning="Finished-goods lot %s edited: %s." % (it["fg_lot_number"], ", ".join(sorted(changes))),
-                        comment=(d.get("reason") or "").strip(),
-                        detail={"lot": it["fg_lot_number"], "changes": {k: {"from": v[0], "to": v[1]} for k, v in changes.items()}})
-        return {"fg": fg_public_list(conn, [conn.execute("SELECT * FROM fg_lots WHERE id=?", (it["id"],)).fetchone()])[0]}
+                        meaning="Finished-goods lot %s %s." % (it["fg_lot_number"], "put on hold" if hold else "released from hold"), comment=reason,
+                        detail={"lot": it["fg_lot_number"], "changes": {"status": {"from": frm, "to": want}}, "via": "hold_button"})
+            changed.append(it["id"])
+        rows = [conn.execute("SELECT * FROM fg_lots WHERE id=?", (x["id"],)).fetchone() for x in lots]
+        return {"changed": len(changed), "unchanged": len(lots) - len(changed), "fg": fg_public_list(conn, rows)}
 
     def route_fg(self, method, seg, query, conn, user):
         if seg == ["api", "fg"] and method == "GET":
@@ -18510,6 +18645,8 @@ class Handler(BaseHTTPRequestHandler):
             sql += " ORDER BY produced_date DESC, fg_lot_number"
             rows = conn.execute(sql, (status,) if status else ()).fetchall()
             return {"fg": fg_public_list(conn, rows)}
+        if seg == ["api", "fg", "hold"] and method == "POST":
+            return self._set_fg_hold(conn, user, self._body_json())
         if seg == ["api", "fg", "move-bulk"] and method == "POST":
             d = self._body_json()
             ids = [int(x) for x in (d.get("ids") or [])]

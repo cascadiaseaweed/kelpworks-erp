@@ -214,8 +214,8 @@ location (adding it, check-in, stock routes, finished-goods moves: 400); given a
   reagent deduction have no usage data and are left out of usage stats, not counted as 0.
 - **Product release (review + Quality sign-off)** gates sales. Finalizing a run sets
   `production_runs.release_state='pending_review'` and creates its `fg_lots` with status
-  `pending_release` (not shippable: `create_shipment` only ships `on_hand`; `PUT /api/fg`
-  can't move a lot in/out of `pending_release` or to `on_hand` unless the run is released).
+  `pending_release` (not shippable: `create_shipment` only ships `on_hand`; neither Edit units
+  nor Put on hold / Release from hold moves a lot in/out of `pending_release`, and a lot goes back `on_hand` only when its run is released).
   A user flagged `is_production_manager` or `is_quality_manager` (Admin > Users; admin role
   alone grants nothing; flag changes go to `user_permission_log`) signs the production-log
   review (-> `pending_release`, awaiting QA; **Production Manager only**), then a Quality Manager signs release (lots ->
@@ -241,14 +241,17 @@ location (adding it, check-in, stock routes, finished-goods moves: 400); given a
   `unknown` (a hold no event explains -- an older record), the newest decision per lot (a later status change, release or reopen clears it), one events query per run. **A released run stays `released` when its lots are held by a lab
   result change** -- that is why the status line also reads the lots ("Released - 1 of 2 lots on hold"). `release_conformance_problems` is the ONE rule for "does a released run still conform" (extracted from `_lab_regate`): it places the hold
   AND decides whether a hold can be lifted. **Lifting a hold on a RELEASED run needs it to pass (409 `release_gate`, no override), by either route**: `POST /api/release/runs/<id>/release-from-hold {lotIds?, reason}` (Quality Manager only,
-  reason >= 3 characters, all or nothing, one `fg_lot_edited` event per lot with `detail.via = release_from_hold`) or the hand edit `PUT /api/fg/<id>` (`_edit_fg_lot`). Grandfathered (`legacy`) runs and lots with no run are not gated; a run rejected at
+  reason >= 3 characters, all or nothing, one `fg_lot_edited` event per lot with `detail.via = release_from_hold`) or Finished Goods' Release from hold `POST /api/fg/hold` (`_set_fg_hold`, KW-108). Grandfathered (`legacy`) runs and lots with no run are not gated; a run rejected at
   Quality release is lifted only by Reopen. UI: `releaseStatusBlock` / `releaseChecklistView` (the production log's stage chips plus a red `.stage-step.fail`) / `releaseCheckDots` / `holdWhy` / `releaseFromHoldBox` in app.js; the Product Release
   list has a "Released, but lots are on hold" group and a Checks column, Finished Goods shows the reason under each Hold badge. The list's "log unchanged" item trusts the state (the edit hook voids a sign-off when the log changes); only the detail also compares the hash.
 - **Release-integrity rules** (risk review batch 1; tests in `tests/test_release_integrity.py`). *Lab results*: only a Quality Manager can add / void / scan them
   (everyone can read); after release, a voided required result or a new failure that the release did not accept puts the run's `on_hand` lots on HOLD and logs
-  `lab_result_hold` (`_lab_regate`). *Finished-goods lots* (`PUT /api/fg/:id`, `_edit_fg_lot`): status is limited to on_hand / hold / sold and a lot that is
-  pending_release or disposed cannot be changed by hand; hold / un-hold needs a Quality Manager, units / on_hand<->sold a Production or Quality Manager (TDS and pH are not editable here, see KW-31 below);
-  each change needs a reason and is written to the hash chain (`fg_lot_edited`); location is open to all and goes in the move log. *Totes*: a tote joins a run
+  `lab_result_hold` (`_lab_regate`). *Finished-goods lots* (KW-108, decision N. Wrana 2026-12-12; one control per kind of change): **Edit units** (`PUT /api/fg/:id {qty, reasonId, note?, lossReportNo?}`, `_edit_fg_lot`) changes ONLY
+  the units on hand, by a Production or Quality Manager, for a reason on the administrator's list (`fg_adjust_reasons`, Admin > Finished-goods unit changes, `/api/fg-adjust-reasons`, `config_log` area `fg-adjust-reason`,
+  never deleted, switched off instead; standard keys count / loss / internal / return / disposed / other, `STANDARD_FG_ADJUST_REASONS`, `ensure_fg_adjust_reasons`; a reason may need a note and / or an existing loss report `LR-...`,
+  because a loss report never moves stock, KW-99); a changed status (400 `use_hold_or_shipment`) or location (400 `use_move`) is refused, a disposed lot cannot be changed, TDS / pH stay read-only (KW-31). **Put on hold / Release from hold**
+  (`POST /api/fg/hold {ids, hold, reason}`, `_set_fg_hold`): a Quality Manager only, reason >= 3 characters, on_hand <-> hold only, all or nothing, the location never changes, release needs the run released and its gate met (409 `release_gate`).
+  Both write `fg_lot_edited` to the hash chain (the hold one with `detail.via = hold_button`, read by `hold_info_for_lots`). A lot is Sold only by a shipment; location = Move (a dropdown of ACTIVE list locations, `locationPicker`, for totes and FG alike: no free text). *Totes*: a tote joins a run
   only if `in_stock`, already locked to THAT run, or rejected from it (`_tote_available_for_run`); `PUT /api/totes/:id` only moves in_stock <-> hold and never
   changes the weight of a wip/consumed tote. *Shipments*: lines for the same lot are summed before checking stock, deduction is relative and conditional
   (`qty=qty-? WHERE qty>=?`), a reinstated shipment needs the stock, units returned to a disposed lot go on hold. *Run edits under an amendment* need

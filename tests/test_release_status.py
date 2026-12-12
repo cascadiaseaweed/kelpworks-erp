@@ -244,32 +244,32 @@ def test_a_rejected_runs_lots_are_not_lifted_this_way(srv, people):
     assert {l["status"] for l in lots_of(srv, rid)} == {"hold"}
 
 
-# ---- the hand edit follows the same rule ----
+# ---- Release from hold on Finished Goods (KW-108) follows the same rule ----
 
 def test_lifting_a_hold_by_hand_needs_the_gate_to_pass_on_a_released_run(srv, people):
     rid, lots = held_after_void(srv, people)
     lid = lots[0]["id"]
-    r = people["qm"].put("/api/fg/%d" % lid, {"status": "on_hand", "reason": "customer needs it"})
+    r = people["qm"].post("/api/fg/hold", {"ids": [lid], "hold": False, "reason": "customer needs it"})
     assert r.status == 409 and r.json["code"] == "release_gate" and lot_status(srv, lid) == "hold"
     replacement_result(people, rid)
-    r = people["qm"].put("/api/fg/%d" % lid, {"status": "on_hand", "reason": "replacement result is in"})
+    r = people["qm"].post("/api/fg/hold", {"ids": [lid], "hold": False, "reason": "replacement result is in"})
     assert r.status == 200, r.text
-    assert lot_status(srv, lid) == "on_hand" and "holdInfo" not in r.json["fg"]
+    assert lot_status(srv, lid) == "on_hand" and "holdInfo" not in r.json["fg"][0]
 
 
 def test_a_manual_hold_shows_its_reason_and_a_lift_clears_it(srv, people):
     rid, lots = released(srv, people)
     lid = lots[0]["id"]
-    assert people["qm"].put("/api/fg/%d" % lid, {"status": "hold", "reason": "Customer complaint about odour"}).status == 200
+    assert people["qm"].post("/api/fg/hold", {"ids": [lid], "hold": True, "reason": "Customer complaint about odour"}).status == 200
     d = detail(people["plain"], rid)
     info = [l for l in d["lots"] if l["id"] == lid][0]["holdInfo"]
     assert info["kind"] == "manual" and "Customer complaint about odour" in info["text"] and info["conformsNow"] is True      # the gate is met, the hold is the Quality Manager's call
     assert d["releaseStatus"]["stage"].startswith("Released - ") and "Customer complaint about odour" in d["releaseStatus"]["cause"]
-    assert people["qm"].put("/api/fg/%d" % lid, {"status": "on_hand", "reason": "Complaint closed"}).status == 200          # the gate passes: the hand edit still works
+    assert people["qm"].post("/api/fg/hold", {"ids": [lid], "hold": False, "reason": "Complaint closed"}).status == 200          # the gate passes: Release from hold works
     d = detail(people["plain"], rid)
     assert d["releaseStatus"]["stage"] == "Released" and all("holdInfo" not in l for l in d["lots"])
     # held again: the NEWEST cause is the one shown
-    assert people["qm"].put("/api/fg/%d" % lid, {"status": "hold", "reason": "Second complaint"}).status == 200
+    assert people["qm"].post("/api/fg/hold", {"ids": [lid], "hold": True, "reason": "Second complaint"}).status == 200
     info = [l for l in detail(people["plain"], rid)["lots"] if l["id"] == lid][0]["holdInfo"]
     assert "Second complaint" in info["text"] and "Customer complaint" not in info["text"]
 
@@ -285,8 +285,8 @@ def test_grandfathered_runs_and_runless_lots_are_not_gated(srv, people):
     rid, lots = released(srv, people)
     sql(srv, "UPDATE production_runs SET release_state='legacy' WHERE id=?", (rid,))              # a run from before the release workflow: no results to judge
     lid = lots[0]["id"]
-    assert people["qm"].put("/api/fg/%d" % lid, {"status": "hold", "reason": "suspect"}).status == 200
-    assert people["qm"].put("/api/fg/%d" % lid, {"status": "on_hand", "reason": "checked"}).status == 200
+    assert people["qm"].post("/api/fg/hold", {"ids": [lid], "hold": True, "reason": "suspect"}).status == 200
+    assert people["qm"].post("/api/fg/hold", {"ids": [lid], "hold": False, "reason": "checked"}).status == 200
     assert detail(people["qm"], rid)["releaseStatus"]["conformsNow"] is True                       # an older (pre-gate) release is still judged by the older rule, as before
     sql(srv, "UPDATE production_runs SET is_historical=1 WHERE id=?", (rid,))                      # grandfathered when it was entered: the question does not apply at all
     assert detail(people["qm"], rid)["releaseStatus"]["conformsNow"] is None

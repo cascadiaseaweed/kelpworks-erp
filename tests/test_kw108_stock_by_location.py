@@ -336,3 +336,19 @@ def test_glenwood_warehouse_leaves_the_list_and_what_is_there_goes_to_port_alber
         assert len(sql(s, "SELECT 1 FROM config_log WHERE key='kw108_glenwood'")) == 2
         s.restart()                                                                                                   # once only
         assert len(sql(s, "SELECT 1 FROM config_log WHERE key='kw108_glenwood'")) == 2
+
+
+def test_move_windows_offer_only_list_locations_and_finished_goods_edit_is_units_only():
+    """KW-108 (decision N. Wrana 2026-12-12), source check: every Move window chooses from the location list (no free text, so no QAQC Hold or a second
+    spelling); Finished Goods has Put on hold / Release from hold (Quality Manager) and an Edit that changes the units only, for a listed reason."""
+    import os, re
+    src = open(os.path.join(os.path.dirname(__file__), "..", "public", "app.js"), encoding="utf-8").read()
+    for fn in ("bulkMoveTotes", "moveTote", "moveFG", "bulkMoveFG"):
+        body = re.search(r"function %s\(.*?\n}\n" % fn, src, re.S).group(0)
+        assert "locationPicker(" in body and "editableSelect(" not in body, fn
+    assert "qaqc hold" not in src.lower().split("function locationpicker")[0].split("function bulkmovetotes")[1][:3000]
+    edit = re.search(r"function editFG\(.*?\n}\n", src, re.S).group(0)
+    assert "f_status" not in edit and "f_loc" not in edit and "reasonId" in edit and "lossReportNo" in edit
+    assert "['Edit', () => editFG" not in src and "['Edit units', () => editFG(f)]" in src
+    assert "['Put on hold', () => holdFG([f], true)]" in src and "['Release from hold', () => holdFG([f], false)]" in src
+    assert "api('POST', '/fg/hold'" in src and "drawAdminFgReasons(v)" in src

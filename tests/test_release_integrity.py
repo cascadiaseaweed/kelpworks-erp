@@ -45,60 +45,111 @@ def audit_events(srv, run_id, event_type):
 
 # ---- R-01: finished-goods lots ----
 
+def reason_id(client, key):
+    """KW-108: the id of a standard reason for a units change (Admin > Finished-goods unit changes)."""
+    return next(x["id"] for x in client.get("/api/fg-adjust-reasons").json["reasons"] if x["key"] == key)
+
+
 def test_plain_user_cannot_change_status_units_or_tds(srv, people):
     rid, lots = released(srv, people)
     lot = lots[0]
     before = lot_row(srv, lot["id"])
-    for body in ({"status": "hold", "reason": "x y z"}, {"qty": 999, "reason": "x y z"}):
-        assert people["plain"].put("/api/fg/%d" % lot["id"], body).status == 403, body
+    assert people["plain"].post("/api/fg/hold", {"ids": [lot["id"]], "hold": True, "reason": "x y z"}).status == 403
+    assert people["plain"].put("/api/fg/%d" % lot["id"], {"qty": 999, "reasonId": reason_id(people["plain"], "count")}).status == 403
     assert lot_row(srv, lot["id"]) == before
 
 
-def test_unknown_status_and_bad_quantity_are_rejected(srv, people):
+def test_status_location_and_bad_quantity_are_rejected(srv, people):
+    """KW-108: Edit changes the units only; status = Put on hold / a shipment, location = Move."""
     rid, lots = released(srv, people)
-    lid = lots[0]["id"]
-    assert people["qm"].put("/api/fg/%d" % lid, {"status": "banana", "reason": "test"}).status == 400
-    assert people["qm"].put("/api/fg/%d" % lid, {"qty": -7, "reason": "test"}).status == 400
-    assert people["qm"].put("/api/fg/%d" % lid, {"qty": "abc", "reason": "test"}).status == 400
+    lid, count = lots[0]["id"], reason_id(people["qm"], "count")
+    r = people["qm"].put("/api/fg/%d" % lid, {"status": "hold", "reason": "test"})
+    assert r.status == 400 and r.json["code"] == "use_hold_or_shipment"
+    r = people["qm"].put("/api/fg/%d" % lid, {"location": "Warehouse B"})
+    assert r.status == 400 and r.json["code"] == "use_move"
+    assert people["qm"].put("/api/fg/%d" % lid, {"qty": -7, "reasonId": count}).status == 400
+    assert people["qm"].put("/api/fg/%d" % lid, {"qty": "abc", "reasonId": count}).status == 400
 
 
-def test_a_change_needs_a_reason_and_is_audited(srv, people):
+def test_a_units_change_needs_a_listed_reason_and_is_audited(srv, people):
     rid, lots = released(srv, people)
-    lid = lots[0]["id"]
-    assert people["pm"].put("/api/fg/%d" % lid, {"qty": lots[0]["qty"] - 1}).status == 400          # no reason
-    r = people["pm"].put("/api/fg/%d" % lid, {"qty": lots[0]["qty"] - 1, "reason": "Counted one drum short"})
+    lid, q = lots[0]["id"], lots[0]["qty"]
+    r = people["pm"].put("/api/fg/%d" % lid, {"qty": q - 1, "reason": "Counted one drum short"})          # free text is not a reason any more
+    assert r.status == 400 and r.json["code"] == "reason_required"
+    r = people["pm"].put("/api/fg/%d" % lid, {"qty": q - 1, "reasonId": reason_id(people["pm"], "count"), "note": "Counted one drum short"})
     assert r.status == 200, r.text
     ev = audit_events(srv, rid, "fg_lot_edited")
-    assert len(ev) == 1 and "Counted one drum short" in ev[0][2] and ev[0][1] == "Production Manager"
+    assert len(ev) == 1 and ev[0][2] == "Stocktake count correction - Counted one drum short" and ev[0][1] == "Production Manager"
     assert people["admin"].get("/api/release/verify").json["ok"] is True                              # the chain still verifies
+
+
+def test_a_reason_may_need_a_note_or_a_loss_report(srv, people):
+    rid, lots = released(srv, people)
+    lid, q = lots[0]["id"], lots[0]["qty"]
+    r = people["pm"].put("/api/fg/%d" % lid, {"qty": q - 1, "reasonId": reason_id(people["pm"], "internal")})
+    assert r.status == 400 and r.json["code"] == "note_required"
+    loss = reason_id(people["pm"], "loss")
+    r = people["pm"].put("/api/fg/%d" % lid, {"qty": q - 1, "reasonId": loss})
+    assert r.status == 400 and r.json["code"] == "loss_report_required"
+    assert people["pm"].put("/api/fg/%d" % lid, {"qty": q - 1, "reasonId": loss, "lossReportNo": "LR-19990101-001"}).status == 400       # no such report
+    sql(srv, "INSERT INTO loss_reports (report_no, stage, lost_kind, qty, unit, occurred_at, found_at, cause_name, description, disposal_route, opened_by, opened_at)"
+             " VALUES ('LR-20261212-901', 'storage', 'finished', 1000, 'L', '2026-12-12', '2026-12-12', 'Spill', 'one IBC punctured', 'drain', 'test', '2026-12-12T00:00:00Z')")
+    r = people["pm"].put("/api/fg/%d" % lid, {"qty": q - 1, "reasonId": loss, "lossReportNo": "lr-20261212-901"})
+    assert r.status == 200, r.text
+    ev = audit_events(srv, rid, "fg_lot_edited")[-1]
+    assert ev[2] == "Damaged or lost (LR-20261212-901)" and '"lossReport":"LR-20261212-901"' in ev[3]
 
 
 def test_hold_is_for_quality_managers_only(srv, people):
     rid, lots = released(srv, people)
     lid = lots[0]["id"]
-    assert people["pm"].put("/api/fg/%d" % lid, {"status": "hold", "reason": "suspect lot"}).status == 403
-    assert people["qm"].put("/api/fg/%d" % lid, {"status": "hold", "reason": "suspect lot"}).status == 200
-    assert lot_row(srv, lid)[0] == "hold"
-    assert people["pm"].put("/api/fg/%d" % lid, {"status": "on_hand", "reason": "all clear"}).status == 403      # lifting a hold too
-    assert people["qm"].put("/api/fg/%d" % lid, {"status": "on_hand", "reason": "all clear"}).status == 200
+    loc = lot_row(srv, lid)[3]
+    assert people["pm"].post("/api/fg/hold", {"ids": [lid], "hold": True, "reason": "suspect lot"}).status == 403
+    assert people["qm"].post("/api/fg/hold", {"ids": [lid], "hold": True, "reason": "x"}).status == 400                 # a reason
+    r = people["qm"].post("/api/fg/hold", {"ids": [lid], "hold": True, "reason": "suspect lot"})
+    assert r.status == 200 and r.json["changed"] == 1
+    assert lot_row(srv, lid)[0] == "hold" and lot_row(srv, lid)[3] == loc                                               # stays where it is
+    fg = {f["id"]: f for f in people["plain"].get("/api/fg").json["fg"]}
+    assert fg[lid]["holdInfo"]["kind"] == "manual" and "suspect lot" in fg[lid]["holdInfo"]["summary"]
+    assert people["pm"].post("/api/fg/hold", {"ids": [lid], "hold": False, "reason": "all clear"}).status == 403        # lifting a hold too
+    assert people["qm"].post("/api/fg/hold", {"ids": [lid], "hold": False, "reason": "all clear"}).status == 200
+    assert lot_row(srv, lid)[0] == "on_hand"
 
 
-def test_pending_release_and_disposed_lots_cannot_be_changed_by_hand(srv, people):
+def test_pending_release_and_disposed_lots_cannot_be_held_or_changed_by_hand(srv, people):
     rid = finished_run(people["admin"])                           # finalized, not released: its lots are pending release
     lot = lots_of(srv, rid)[0]
     assert lot["status"] == "pending_release"
-    assert people["qm"].put("/api/fg/%d" % lot["id"], {"status": "on_hand", "reason": "force it"}).status == 400
+    r = people["qm"].post("/api/fg/hold", {"ids": [lot["id"]], "hold": True, "reason": "force it"})
+    assert r.status == 400 and "Product Release" in r.text
     rid2, lots2 = released(srv, people)
+    r = people["qm"].post("/api/fg/hold", {"ids": [lots2[0]["id"], lot["id"]], "hold": True, "reason": "both"})
+    assert r.status == 400 and lot_row(srv, lots2[0]["id"])[0] == "on_hand"                                            # all or nothing
     sql(srv, "UPDATE fg_lots SET status='disposed', qty=0 WHERE id=?", (lots2[0]["id"],))
-    assert people["qm"].put("/api/fg/%d" % lots2[0]["id"], {"status": "on_hand", "qty": 5, "reason": "revive"}).status == 400
+    assert people["qm"].put("/api/fg/%d" % lots2[0]["id"], {"qty": 5, "reasonId": reason_id(people["qm"], "count")}).status == 400
 
 
 def test_anyone_can_move_a_lot_and_the_move_is_logged(srv, people):
     rid, lots = released(srv, people)
-    r = people["plain"].put("/api/fg/%d" % lots[0]["id"], {"location": "Warehouse B"})
+    r = people["plain"].post("/api/fg/%d/move" % lots[0]["id"], {"toLocation": "Port Alberni", "qty": lots[0]["qty"]})
     assert r.status == 200, r.text
-    assert lot_row(srv, lots[0]["id"])[3] == "Warehouse B"
+    assert lot_row(srv, lots[0]["id"])[3] == "Port Alberni"
     assert sql(srv, "SELECT COUNT(*) FROM location_moves WHERE entity_type='fg' AND entity_id=?", (lots[0]["id"],))[0][0] >= 1
+
+
+def test_the_unit_change_reasons_are_an_admin_list_and_every_change_is_logged(srv, people):
+    keys = [x["key"] for x in people["plain"].get("/api/fg-adjust-reasons").json["reasons"]]
+    assert keys[:6] == ["count", "loss", "internal", "return", "disposed", "other"]
+    assert people["plain"].post("/api/fg-adjust-reasons", {"name": "Repacked"}).status == 403
+    assert people["admin"].post("/api/fg-adjust-reasons", {"name": "Repacked into drums", "needsNote": True}).ok
+    assert people["admin"].post("/api/fg-adjust-reasons", {"name": "repacked into DRUMS"}).status == 409
+    x = next(r for r in people["admin"].get("/api/fg-adjust-reasons").json["reasons"] if r["name"] == "Repacked into drums")
+    assert people["admin"].put("/api/fg-adjust-reasons/%d" % x["id"], {"active": False}).ok
+    assert "Repacked into drums" not in [r["name"] for r in people["plain"].get("/api/refdata").json["fgAdjustReasons"]]
+    rid, lots = released(srv, people)
+    assert people["pm"].put("/api/fg/%d" % lots[0]["id"], {"qty": lots[0]["qty"] + 1, "reasonId": x["id"], "note": "into 4 drums"}).status == 400   # switched off
+    log = people["admin"].get("/api/fg-adjust-reasons/log").json["log"]
+    assert [(l["field"], l["new"]) for l in log if l["reason"] == "Repacked into drums"] == [("Active", "no"), ("Added", "Repacked into drums")]
 
 
 # ---- R-02: lab results ----
