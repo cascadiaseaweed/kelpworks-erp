@@ -107,7 +107,7 @@ def test_a_run_with_one_tank_still_finalizes_and_a_two_tank_run_too(srv, admin):
         rid, f = finalize_run(admin, totes, finalize=False)
         stage(admin, rid, tanks=tanks, targetPctWetSolids=50, **A, **extra)
         body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): __import__("factories").feedstock_detail() for t in totes},
-                "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+                "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
         r = admin.post("/api/production/drafts/%d/finalize" % rid, body)
         assert r.ok, (tanks, r.text)
 

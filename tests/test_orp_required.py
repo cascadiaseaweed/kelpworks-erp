@@ -49,7 +49,7 @@ def test_a_run_in_progress_is_not_complete_without_orp_and_cannot_be_finalized(s
     m = missing(admin, rid)
     assert "QC Check: ORP (mV)" in m and "LKE QC Check: ORP (mV)" in m
     tote_ids = json_ids(srv, rid)
-    body = {"sku": "KELPIVEX", "toteIds": tote_ids, "feedstockDetails": {str(t): feedstock_detail() for t in tote_ids}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": tote_ids, "feedstockDetails": {str(t): feedstock_detail() for t in tote_ids}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     r = admin.post("/api/production/drafts/%d/finalize" % rid, body)
     assert r.status == 400 and "ORP" in r.json["error"], r.text
     admin.put("/api/production/%d/stages/homogenization" % rid, {"orpMv": 40}).raise_for_status()

@@ -584,6 +584,8 @@ async function pageStabilized(v) {
     bulkBar.append(
       el('span', {}, el('b', {}, n), ' tote' + (n === 1 ? '' : 's') + ' selected'),
       el('button', { onclick: () => bulkMoveTotes([...selected]) }, 'Move selected'),
+      el('button', { onclick: () => holdTotes(stabCache.filter(t => selected.has(t.id)), true) }, 'Put on hold'),
+      el('button', { onclick: () => holdTotes(stabCache.filter(t => selected.has(t.id)), false) }, 'Release from hold'),
       el('button', { onclick: () => bulkSetTotes([...selected]) }, 'Set values for selected'),
       el('button', { class: 'danger', onclick: () => disposeSimple('tote', [...selected], 'tote') }, 'Dispose / write off'),
       el('button', { class: 'secondary', onclick: () => { selected.clear(); drawStab(); } }, 'Clear'));
@@ -713,6 +715,8 @@ async function pageStabilized(v) {
         ...cols().map(c => el('td', { class: c.key === 'lot' ? 'mono' : (c.center ? 'ctr' : (c.numeric ? 'num' : '')) }, c.cell(t))),
         el('td', {}, presenceBadge('tote:' + t.id), rowActions([
           movable ? ['Move', () => moveTote(t)] : null,
+          t.status === 'in_stock' ? ['Put on hold', () => holdTotes([t], true)] : null,           // KW-108: hold is a status, the tote stays where it is
+          t.status === 'hold' ? ['Release from hold', () => holdTotes([t], false)] : null,
           movable ? ['Update', () => updateCondition(t)] : null,
           ['Label', () => printLabels([toteLabel(t)])],
           ['Report loss', () => newLossReport({ toteId: t.id })],
@@ -791,11 +795,10 @@ function disposeConsumables(items) {
   }, 'Dispose');
 }
 function bulkMoveTotes(ids) {
-  const locs = State.ref.locations.map(l => [l, l]);
   const body = el('div', {},
     el('div', { class: 'summary-line' }, sl('Moving', ids.length + ' tote' + (ids.length === 1 ? '' : 's'))),
     el('div', { class: 'form-row' },
-      field('Move to', editableSelect(locs, 'mb_loc')),
+      field('Move to', locationPicker('mb_loc')),
       field('Date', el('input', { type: 'date', id: 'mb_date', value: todayStr() }))),
     field('Note (optional)', el('input', { id: 'mb_note', placeholder: 'reason / carrier' })));
   modal('Move ' + ids.length + ' totes', body, async () => {
@@ -826,9 +829,24 @@ function bulkSetTotes(ids) {
     toast('Updated ' + r.updated + ' tote' + (r.updated === 1 ? '' : 's') + (r.unchanged ? ' (' + r.unchanged + ' already had these values)' : '')); render();
   }, 'Set values');
 }
-// KW-51 (administrators): a tote stuck as work in progress -- its run or batch no longer uses it -- is freed, in stock or on QAQC Hold, with a reason that is logged.
+// KW-108: Hold is a STATUS, never a location. Put totes on hold / release them where they are (anyone; a reason is required and goes in each tote's Feedstock Stability log).
+function holdTotes(totes, hold) {
+  const lots = totes.map(t => t.lot);
+  const reason = el('input', { placeholder: hold ? 'e.g. odour out of spec, waiting for QA' : 'e.g. QA re-tested, pH back in range' });
+  modal((hold ? 'Put on hold: ' : 'Release from hold: ') + (lots.length === 1 ? lots[0] : lots.length + ' totes'), el('div', {},
+    el('div', { class: 'help' }, hold
+      ? 'The tote stays where it is; its status becomes Hold, so it cannot be used in a production run or pre-processing batch until it is released.'
+      : 'The tote stays where it is; its status goes back to In stock.'),
+    lots.length > 1 ? el('div', { class: 'help' }, lots.join(', ')) : null,
+    field('Reason (required)', reason)), async () => {
+    if (reason.value.trim().length < 3) throw new Error('Enter the reason.');
+    const r = await api('POST', '/totes/hold', { ids: totes.map(t => t.id), hold, reason: reason.value.trim() });
+    toast((hold ? 'On hold: ' : 'Released: ') + r.changed + ' tote' + (r.changed === 1 ? '' : 's') + (r.unchanged ? ' (' + r.unchanged + ' already ' + (hold ? 'on hold' : 'in stock') + ')' : '')); render();
+  }, hold ? 'Put on hold' : 'Release');
+}
+// KW-51 (administrators): a tote stuck as work in progress -- its run or batch no longer uses it -- is freed, in stock or on hold (where it is), with a reason that is logged.
 function freeTote(t) {
-  const status = selectFrom('', [['in_stock', 'Back in stock'], ['hold', 'QAQC Hold']]);
+  const status = selectFrom('', [['in_stock', 'Back in stock'], ['hold', 'On hold']]);
   const reason = el('input', { placeholder: 'e.g. run PR-… was discarded, the tote was never released' });
   modal('Free tote ' + t.lot, el('div', {},
     el('div', { class: 'help' }, 'This tote is locked as work in progress. Free it only when the run or batch that held it no longer uses it. A tote in a run still being logged is removed from that run. '
@@ -961,7 +979,7 @@ async function updateCondition(t) {
       historical.push(...(r.historical || []));
     }
     const kept = [...new Set(historical)];
-    toast(rejected ? t.lot + ' rejected — moved to QAQC Hold.'
+    toast(rejected ? t.lot + ' rejected — put on hold.'
       : kept.length ? 'Saved. ' + kept.join(', ') + ' kept as a historical reading: a newer reading is on file, so the current value stays.' : 'Feedstock conditions saved for ' + t.lot);
     render();
   }, 'Save & close', { wide: true });
@@ -983,12 +1001,11 @@ function drawMoveHistory(host, log, showQty) {
 }
 async function moveTote(t) {
   const data = await api('GET', '/totes/' + t.id + '/move');
-  const locs = State.ref.locations.map(l => [l, l]);
   const history = el('div', {}); drawMoveHistory(history, data.moveLog, false);
   const body = el('div', {},
     el('div', { class: 'summary-line' }, sl('Tote', t.lot), sl('Current location', data.location || '—')),
     el('div', { class: 'form-row' },
-      field('Move to', editableSelect(locs, 'm_loc')),
+      field('Move to', locationPicker('m_loc', data.location)),
       field('Date', el('input', { type: 'date', id: 'm_date', value: todayStr() }))),
     field('Note (optional)', el('input', { id: 'm_note', placeholder: 'reason / carrier' })),
     el('label', {}, 'Move history'), history);
@@ -1002,14 +1019,13 @@ async function moveTote(t) {
 }
 async function moveFG(f) {
   const data = await api('GET', '/fg/' + f.id + '/move');
-  const locs = State.ref.locations.map(l => [l, l]);
   const history = el('div', {}); drawMoveHistory(history, data.moveLog, true);
   const body = el('div', {},
     el('div', { class: 'summary-line' }, sl('FG lot', f.lot), sl('Pack', f.packageSize),
       sl('On hand', fmt(f.qty) + ' units'), sl('Current location', data.location || '—')),
     el('div', { class: 'form-row' },
       field('Units to move', el('input', { type: 'number', id: 'm_qty', min: '0', max: f.qty, value: f.qty })),
-      field('Move to', editableSelect(locs, 'm_loc'))),
+      field('Move to', locationPicker('m_loc', data.location))),
     el('div', { class: 'form-row' },
       field('Date', el('input', { type: 'date', id: 'm_date', value: todayStr() })),
       field('Note (optional)', el('input', { id: 'm_note' }))),
@@ -2876,7 +2892,7 @@ function buildQualityCheckBox(subtitle, values, opts) {
 // Homogenization for the same reason -- the generic field-list renderer
 // can't do custom defaults/placeholders or a QC Check card.
 const EXTRACTION_BYPASS_DEFAULT = 'Extraction not optimized';      // same text as the server's default reason
-function buildExtractionSection(getRunId, values, onSaved) {
+function buildExtractionSection(getRunId, values, onSaved, homogenizationQc) {
   values = values || {};
   const startedAt = el('input', { type: 'datetime-local', value: values.startedAt || '' });
   const amplitudeInp = el('input', { inputmode: 'decimal', placeholder: 'Amplitude (%)' }); attachNumericMask(amplitudeInp, 2);
@@ -2913,8 +2929,12 @@ function buildExtractionSection(getRunId, values, onSaved) {
     return (d && d.stages && d.stages.homogenization) || {};
   }
   async function drawRelinked() {
+    // The Homogenization section's values AS THEY ARE ON SCREEN (typed, not yet saved, included): shown at once. Only a caller without that
+    // section falls back to the saved values, which means fetching the run list (slow on a server with many runs).
     let h = {};
-    try { h = await latestHomogenization(await getRunId()); } catch (e) { /* the run is not saved yet: nothing to show */ }
+    const onScreen = homogenizationQc ? homogenizationQc() : null;
+    if (onScreen) h = onScreen;
+    else { try { h = await latestHomogenization(await getRunId()); } catch (e) { /* the run is not saved yet: nothing to show */ } }
     const row = (label, v, d, unit) => [label, v != null ? fmt(v, d) + (unit ? ' ' + unit : '') : '—'];
     relinkBox.replaceChildren(el('div', { class: 'qc-check-title' }, 'QC Check'), el('div', { class: 'qc-check-subtitle' }, 'Extraction Performance'),
       el('div', { class: 'help' }, 'Extraction was bypassed, so these are the Homogenization → Lot characterization readings (read-only). Change them in Homogenization.'),
@@ -2985,6 +3005,7 @@ function buildExtractionSection(getRunId, values, onSaved) {
   section.addEventListener('toggle', () => { if (section.open && bypassOn()) drawRelinked(); });      // pick up Homogenization changes made since
   refreshBypass();
   section.kwQc = () => ({ bypassed: bypassOn(), values: qcCheck.getPayload() });          // KW-104: Separation's Filtrate characterization starts from these
+  section.kwRelink = () => { if (bypassOn()) drawRelinked(); };                            // Homogenization saved: show its new readings
   return section;
 }
 // Separation: "Start Conditions" groups the stage's process parameters
@@ -3721,14 +3742,18 @@ const REF_OPERATORS = [
   { last: 'Ismael', first: 'Imronn', initials: 'II' },
   { last: 'Clark', first: 'Jared', initials: 'JC' },
 ];
-// Facilities a production run can be logged at. Only one today (Port Edward),
-// kept as its own list — separate from the general warehouse/tote `locations`
-// reference data — so more facilities can be added here later without
-// touching storage-location pickers elsewhere in the app.
-const PRODUCTION_LOCATIONS = ['Port Edward Facility'];
+// A production run's location (KW-108): the ACTIVE locations of the admin list (Admin > Locations), the processing site first and preselected.
+// Every finished-goods lot of the run takes this location, and the server refuses any other text (`run_location`), so one place has one spelling.
+// An older run whose stored text is not on the list keeps it as its own option (marked), so saving that run under an amendment changes nothing.
 function productionLocationSelect(id, currentValue) {
-  const sel = selectFrom('', PRODUCTION_LOCATIONS.map(l => [l, l]), null, id);
-  sel.value = PRODUCTION_LOCATIONS.includes(currentValue) ? currentValue : PRODUCTION_LOCATIONS[0];
+  const site = (State.ref && State.ref.processingLocation) || '';
+  const names = (State.ref && State.ref.stockLocations || []).filter(l => l.active).map(l => l.name);
+  const ordered = (site && names.includes(site) ? [site] : []).concat(names.filter(n => n !== site));
+  const opts = ordered.map(n => [n, n + (n === site ? ' (processing site)' : '')]);
+  const cur = (currentValue || '').trim();
+  if (cur && !ordered.includes(cur)) opts.push([cur, cur + ' (not on the location list)']);
+  const sel = selectFrom('', opts, null, id);
+  sel.value = cur || site || (ordered[0] || '');
   return sel;
 }
 // Generic multi-select checkbox dropdown (Operators, Odour, ...): a floating
@@ -4793,10 +4818,10 @@ async function openRun(draftSummary, opts) {
     // WIP, so it can still be unselected right up until the run finishes) —
     // otherwise it's an ordinary in-stock candidate that has to pass the
     // active filters, and any tote already WIP for some *other* run is never
-    // offered here at all, same as one on QAQC Hold.
+    // offered here at all, same as one on hold (KW-108: hold is the status, not a location).
     const rows = totes.filter(t => {
-      if (t.location === 'QAQC Hold') return false;
       if (selected.has(t.id)) return true;
+      if (t.status === 'hold') return false;
       if (t.status === 'wip') return false;
       return (!sp.length || sp.includes(t.species)) &&
         (!stabFilterSel.value || (t.stabilizationMethod || '') === stabFilterSel.value) &&
@@ -4956,8 +4981,8 @@ async function openRun(draftSummary, opts) {
           if (r.rejected) {
             selected.delete(t.id);
             delete feedstockState[t.id];
-            if (idx !== -1) totes[idx] = Object.assign({}, totes[idx], { location: 'QAQC Hold', status: 'hold' });
-            toast(t.lot + ' rejected — moved to QAQC Hold and removed from this run.');
+            if (idx !== -1) totes[idx] = Object.assign({}, totes[idx], { status: 'hold' });
+            toast(t.lot + ' rejected — put on hold and removed from this run.');
             filterTotes();
             renderFeedstockCards();
           } else {
@@ -4987,13 +5012,13 @@ async function openRun(draftSummary, opts) {
   const stages = draft?.stages || {};
   let separationSectionRef;                       // KW-104: Extraction / Homogenization tell Separation to pre-fill its Filtrate characterization
   const homogenizationSection =
-    buildHomogenizationSection(ensureRunId, stages.homogenization, draft?.samplePoints || [], draft?.processingLot, () => separationSectionRef?.kwPrefill());
+    buildHomogenizationSection(ensureRunId, stages.homogenization, draft?.samplePoints || [], draft?.processingLot, () => { separationSectionRef?.kwPrefill(); extractionSection?.kwRelink(); });
   // Extraction's Save needs to tell Pasteurization to refresh its mirrored
   // TDS display right away -- pasteurizationSection doesn't exist yet at
   // this point, so the callback looks it up lazily (it's only actually
   // invoked later, after Save is clicked, by which time it's assigned below).
   let pasteurizationSectionRef;
-  const extractionSection = buildExtractionSection(ensureRunId, stages.extraction, () => separationSectionRef?.kwPrefill());
+  const extractionSection = buildExtractionSection(ensureRunId, stages.extraction, () => separationSectionRef?.kwPrefill(), () => homogenizationSection.kwQc());
   const separationSection =
     buildSeparationSection(ensureRunId, stages.separation, draft?.samplePoints || [], draft?.processingLot,
       () => pasteurizationSectionRef?.refreshTds(), true, () => separationQcSource(extractionSection, homogenizationSection));
@@ -5184,9 +5209,9 @@ async function openRun(draftSummary, opts) {
         selected.delete(tid);
         delete feedstockState[tid];
         const idx = totes.findIndex(x => x.id === tid);
-        if (idx !== -1) totes[idx] = Object.assign({}, totes[idx], { location: 'QAQC Hold', status: 'hold' });
+        if (idx !== -1) totes[idx] = Object.assign({}, totes[idx], { status: 'hold' });
       });
-      toast(rejectedIds.length + ' tote' + (rejectedIds.length === 1 ? '' : 's') + ' rejected during save and moved to QAQC Hold.');
+      toast(rejectedIds.length + ' tote' + (rejectedIds.length === 1 ? '' : 's') + ' rejected during save and put on hold.');
       renderFeedstockCards();
     }
     totes.forEach((t, idx) => {
@@ -5285,11 +5310,11 @@ async function openProcessLog(run, section) {
   const getRunId = async () => run.id;
   let separationSectionRef;                       // KW-104 (see openRun)
   const homogenizationSection =
-    buildHomogenizationSection(getRunId, stages.homogenization, run.samplePoints || [], run.processingLot, () => separationSectionRef?.kwPrefill());
+    buildHomogenizationSection(getRunId, stages.homogenization, run.samplePoints || [], run.processingLot, () => { separationSectionRef?.kwPrefill(); extractionSection?.kwRelink(); });
   // See openRun's identical comment: extractionSection's Save needs to poke
   // pasteurizationSection, which isn't built yet at this point.
   let pasteurizationSectionRef;
-  const extractionSection = buildExtractionSection(getRunId, stages.extraction, () => separationSectionRef?.kwPrefill());
+  const extractionSection = buildExtractionSection(getRunId, stages.extraction, () => separationSectionRef?.kwPrefill(), () => homogenizationSection.kwQc());
   const separationSection =
     buildSeparationSection(getRunId, stages.separation, run.samplePoints || [], run.processingLot,
       () => pasteurizationSectionRef?.refreshTds(), !(run.progress && run.progress.separationV2 === false), () => separationQcSource(extractionSection, homogenizationSection));
@@ -6298,6 +6323,79 @@ function editLossCause(c, after) {
 
 /* Admin (KW-107): the Sample Point containers offered in the production log. Not inventory: nothing is received, counted or deducted.
    Never deleted (a run keeps the container text it was written with): a container is switched off instead. */
+// KW-108: the locations inventory stock is held at. An administrator adds one, switches one off (never deleted: stock, totes and finished goods name it) and chooses
+// the processing site, where production runs, CIP and pre-processing draw stock and emptied IBCs return. Every change is logged.
+async function drawAdminLocations(v) {
+  const { locations } = await api('GET', '/locations');
+  State.ref.stockLocations = locations;
+  v.append(el('div', { class: 'page-head', style: 'margin-top:28px' }, el('h2', {}, 'Locations'),
+    el('div', { class: 'actions' }, el('button', { class: 'secondary', onclick: locationLog }, 'History'), el('button', { onclick: addLocation }, '+ Add location'))));
+  v.append(el('div', { class: 'help', style: 'margin:-6px 0 8px' }, 'Where inventory items are kept. Each item shows its stock at every location and the total. Receiving, counting and “used outside production” choose a location; '
+    + 'production runs, CIP and pre-processing use the processing site. Switch a location off and it is no longer offered anywhere (totes, finished goods, inventory); '
+    + 'a location that no record has ever named can be deleted. Hold is a tote status, not a location: a tote on hold keeps its location. Every change is logged.'));
+  const set = async (body, msg) => { await api('PUT', '/locations', body); State.ref = await api('GET', '/refdata'); toast(msg); render(); };
+  const del = async l => {
+    if (!confirm('Delete ' + l.name + ' from the location list? No tote, lot, item or stock record names it.')) return;
+    await api('POST', '/locations/delete', { name: l.name }); State.ref = await api('GET', '/refdata'); toast(l.name + ' deleted'); render();
+  };
+  v.append(table(['Location', 'Items held', 'Records naming it', 'Status', ''], locations.map(l => [
+    el('span', {}, l.name, l.processing ? el('span', { class: 'badge pending_release', style: 'margin-left:6px' }, 'Processing site') : null), l.itemsHeld, l.records,
+    l.active ? badge('on_hand', 'In use') : badge('disposed', 'Off'),
+    rowActions([
+      l.processing ? null : ['Make processing site', () => { if (!confirm('Make ' + l.name + ' the processing site? Production runs, CIP and pre-processing will draw stock there from now on.')) return;
+        return set({ name: l.name, processing: true }, l.name + ' is now the processing site'); }],
+      l.processing ? null : [l.active ? 'Switch off' : 'Switch on', () => set({ name: l.name, active: !l.active }, l.name + (l.active ? ' switched off' : ' switched on'))],
+      l.processing || l.records ? null : ['Delete', () => del(l)],
+    ].filter(Boolean))]), [false, true, true, false, false]));
+}
+function addLocation() {
+  const name = el('input', { placeholder: 'e.g. Port Alberni' });
+  modal('Add a location', el('div', {}, field('Name', name)), async () => {
+    await api('POST', '/locations', { name: name.value });
+    State.ref = await api('GET', '/refdata');
+    toast('Location added'); render();
+  }, 'Add');
+}
+async function locationLog() {
+  const { log } = await api('GET', '/locations/log');
+  modal('Locations: history', log.length ? table(['When', 'Location', 'Change', 'From', 'To', 'By'], log.map(l => [fmtWhen(l.at), l.key, l.field, l.old || '—', l.new || '—', l.by || '—']), [false, false, false, false, false, false])
+    : el('div', { class: 'help' }, 'No changes yet.'), async () => {}, 'Close', { noCancel: true });
+}
+// KW-108: the reasons a finished-goods lot's units on hand may be changed (Finished Goods > Edit units). Never deleted: switched off instead. Every change is logged.
+async function drawAdminFgReasons(v) {
+  const { reasons } = await api('GET', '/fg-adjust-reasons');
+  v.append(el('div', { class: 'page-head', style: 'margin-top:28px' }, el('h2', {}, 'Finished-goods unit changes'),
+    el('div', { class: 'actions' },
+      el('button', { class: 'secondary', onclick: fgReasonLog }, 'History'),
+      el('button', { onclick: () => editFgReason(null) }, '+ Add reason'))));
+  v.append(el('div', { class: 'help', style: 'margin:-6px 0 8px' }, 'The reasons a Production or Quality Manager may give for changing a finished-goods lot’s units on hand (Finished Goods > Edit units). '
+    + 'Moves, quality holds, shipments and packaging corrections have their own buttons and are not reasons here. A reason is never deleted: switch it off and it is no longer offered; past changes keep the name they were made with.'));
+  v.append(table(['Reason', 'Needs a loss report', 'Needs a note', 'Status', ''],
+    reasons.map(x => [x.name, x.needsLossReport ? 'Yes' : '—', x.needsNote ? 'Yes' : '—', x.active ? badge('on_hand', 'Active') : badge('disposed', 'Inactive'),
+      rowActions([['Edit', () => editFgReason(x)]])]), [false, false, false, false, false]));
+}
+function editFgReason(x) {
+  const name = el('input', { value: x ? x.name : '', placeholder: 'e.g. Repacked into another container' });
+  const box = (on, title, text) => { const cb = el('input', { type: 'checkbox' }); cb.checked = on;
+    const row = el('label', { class: 'perm-item' + (on ? ' on' : '') }, cb, el('span', { class: 'perm-text' }, el('b', {}, title), el('small', {}, text)));
+    cb.addEventListener('change', () => row.classList.toggle('on', cb.checked)); return [cb, row]; };
+  const [loss, lossRow] = box(x ? x.needsLossReport : false, 'Needs a loss report', 'The change must name a loss report (LR-…).');
+  const [note, noteRow] = box(x ? x.needsNote : false, 'Needs a note', 'The person must describe what happened.');
+  const [act, actRow] = box(x ? x.active : true, 'In use', 'Untick to stop offering this reason. Past changes keep it.');
+  modal(x ? 'Edit reason — ' + x.name : 'Add a reason', el('div', {}, field(reqLabel('Reason'), name),
+    el('div', { class: 'perm-list' }, lossRow, noteRow, x ? actRow : null)), async () => {
+    if (!name.value.trim()) throw new Error('Enter the reason.');
+    const body = { name: name.value.trim(), needsLossReport: loss.checked, needsNote: note.checked };
+    if (x) { body.active = act.checked; await api('PUT', '/fg-adjust-reasons/' + x.id, body); }
+    else await api('POST', '/fg-adjust-reasons', body);
+    State.ref = await api('GET', '/refdata'); toast('Saved'); render();
+  }, 'Save');
+}
+async function fgReasonLog() {
+  const { log } = await api('GET', '/fg-adjust-reasons/log');
+  modal('History — finished-goods unit changes', log.length ? table(['When', 'Who', 'Reason', 'What', 'From', 'To'], log.map(x => [fmtWhen(x.at), x.by || '—', x.reason || '#' + x.id, x.field, x.old ?? '—', x.new ?? '—']))
+    : el('div', { class: 'empty' }, 'No changes recorded yet.'), async () => {}, 'Close', { noCancel: true });
+}
 async function drawAdminSampleContainers(v) {
   const { containers } = await api('GET', '/sample-containers');
   v.append(el('div', { class: 'page-head', style: 'margin-top:28px' }, el('h2', {}, 'Sample containers'),
@@ -6349,16 +6447,30 @@ async function pageFG(v) {
   const host = el('div', {});
   v.append(bulkBar, host);
   const selected = new Set();
+  const isQM = !!(State.user && State.user.isQualityManager);                       // KW-108: hold / release is a Quality Manager's
+  const isMgr = !!(State.user && (State.user.isQualityManager || State.user.isProductionManager));   // units: a Production or Quality Manager
+  const lotActions = f => rowActions([
+    f.status !== 'sold' ? ['Move', () => moveFG(f)] : null,
+    ['Label', () => printLabels([fgLabel(f)])],
+    isQM && f.status === 'on_hand' ? ['Put on hold', () => holdFG([f], true)] : null,
+    isQM && f.status === 'hold' ? ['Release from hold', () => holdFG([f], false)] : null,
+    ['Report loss', () => newLossReport({ fgLotId: f.id })],
+    f.skuAssigned === false && f.status === 'on_hand' && f.qty > 0 ? ['Assign SKU', () => assignSkuModal(f)] : null,
+    isMgr && f.status !== 'disposed' ? ['Edit units', () => editFG(f)] : null
+  ]);
   function updateBulk() {
     const n = selected.size;
     bulkBar.classList.toggle('hidden', n === 0);
     bulkBar.innerHTML = '';
     if (!n) return;
-    bulkBar.append(
+    const picked = r.fg.filter(f => selected.has(f.id));
+    bulkBar.append(...[
       el('span', {}, el('b', {}, n), ' lot' + (n === 1 ? '' : 's') + ' selected'),
       el('button', { onclick: () => bulkMoveFG([...selected]) }, 'Move selected'),
+      isQM && picked.some(f => f.status === 'on_hand') ? el('button', { class: 'secondary', onclick: () => holdFG(picked.filter(f => f.status === 'on_hand'), true) }, 'Put on hold') : null,
+      isQM && picked.some(f => f.status === 'hold') ? el('button', { class: 'secondary', onclick: () => holdFG(picked.filter(f => f.status === 'hold'), false) }, 'Release from hold') : null,
       el('button', { class: 'danger', onclick: () => disposeSimple('fg', [...selected], 'lot') }, 'Dispose / write off'),
-      el('button', { class: 'secondary', onclick: () => { selected.clear(); draw(); } }, 'Clear'));
+      el('button', { class: 'secondary', onclick: () => { selected.clear(); draw(); } }, 'Clear')].filter(Boolean));
   }
   function draw() {
     const shown = fgDisplayRows(r.fg);
@@ -6382,21 +6494,9 @@ async function pageFG(v) {
         cb.checked = ids.every(id => selected.has(id)); check = cb;
       }
       rows.push([check, lotCell(f, merged), fgSkuText(f), f.packageSize, fmt(fgUnits(f)), num(fmt(fgLitres(f), 0)), ...common(f), fgStatusWithWhy(f),
-        merged ? rowActions([[open ? 'Hide lots' : 'Show lots', () => { open ? expanded.delete(f.key) : expanded.add(f.key); draw(); }]]) : rowActions([
-          f.status !== 'sold' ? ['Move', () => moveFG(f)] : null,
-          ['Label', () => printLabels([fgLabel(f)])],
-          ['Report loss', () => newLossReport({ fgLotId: f.id })],
-          f.skuAssigned === false && f.status === 'on_hand' && f.qty > 0 ? ['Assign SKU', () => assignSkuModal(f)] : null,
-          ['Edit', () => editFG(f)]
-        ])]);
+        merged ? rowActions([[open ? 'Hide lots' : 'Show lots', () => { open ? expanded.delete(f.key) : expanded.add(f.key); draw(); }]]) : lotActions(f)]);
       if (open) for (const m of f.members) {
-        rows.push([rowCheck(m, selected, updateBulk), el('span', { class: 'muted' }, '↳ ', mono(m.lot)), fgSkuText(m), m.packageSize, fmt(fgUnits(m)), num(fmt(fgLitres(m), 0)), ...common(m), fgStatusWithWhy(m), rowActions([
-          m.status !== 'sold' ? ['Move', () => moveFG(m)] : null,
-          ['Label', () => printLabels([fgLabel(m)])],
-          ['Report loss', () => newLossReport({ fgLotId: m.id })],
-          m.skuAssigned === false && m.status === 'on_hand' && m.qty > 0 ? ['Assign SKU', () => assignSkuModal(m)] : null,
-          ['Edit', () => editFG(m)]
-        ])]);
+        rows.push([rowCheck(m, selected, updateBulk), el('span', { class: 'muted' }, '↳ ', mono(m.lot)), fgSkuText(m), m.packageSize, fmt(fgUnits(m)), num(fmt(fgLitres(m), 0)), ...common(m), fgStatusWithWhy(m), lotActions(m)]);
       }
     }
     host.append(table([allCb, 'FG lot', 'SKU', 'Pack', 'Units', 'Litres', 'TDS', 'pH', 'Produced', 'Location', 'Status', ''], rows, [false, false, false, false, true, true, false, false, false, false, false]));
@@ -6405,12 +6505,11 @@ async function pageFG(v) {
   draw();
 }
 function bulkMoveFG(ids) {
-  const locs = State.ref.locations.map(l => [l, l]);
   const body = el('div', {},
     el('div', { class: 'summary-line' }, sl('Moving', ids.length + ' lot' + (ids.length === 1 ? '' : 's')),
       el('span', { class: 'muted' }, 'entire lots relocate; use a row’s Move for partial')),
     el('div', { class: 'form-row' },
-      field('Move to', editableSelect(locs, 'mb_loc')),
+      field('Move to', locationPicker('mb_loc')),
       field('Date', el('input', { type: 'date', id: 'mb_date', value: todayStr() }))),
     field('Note (optional)', el('input', { id: 'mb_note' })));
   modal('Move ' + ids.length + ' FG lots', body, async () => {
@@ -6444,31 +6543,61 @@ function assignSkuModal(f) {
     toast('SKU assigned'); render();
   }, 'Sign & assign');
 }
+// KW-108 (decision N. Wrana 2026-12-12): Edit changes ONLY a lot's units on hand, for a reason from the administrator's list (Admin > Finished-goods unit changes).
+// Location = Move, a quality problem = Put on hold / Release from hold, units sold = a shipment, a packaging error = Amend run, the SKU = Assign SKU.
 function editFG(f) {
+  const reasons = (State.ref && State.ref.fgAdjustReasons) || [];
+  const qty = el('input', { type: 'number', id: 'f_qty', value: f.qty, min: '0', step: '1' });
+  const why = selectFrom('', [['', 'Choose the reason…'], ...reasons.map(x => [String(x.id), x.name])], null, 'f_reason');
+  const note = el('input', { id: 'f_note' });
+  const lossNo = el('input', { id: 'f_loss', placeholder: 'LR-YYYYMMDD-NNN' });
+  const noteRow = field('Note', note), lossRow = field(reqLabel('Loss report'), lossNo);
+  const sync = () => {
+    const x = reasons.find(r => String(r.id) === why.value);
+    lossRow.style.display = x && x.needsLossReport ? '' : 'none';
+    noteRow.querySelector('label') && (noteRow.querySelector('label').textContent = x && x.needsNote ? 'Note (required)' : 'Note (optional)');
+    note.placeholder = x && x.needsNote ? 'What happened, e.g. 2 drums to the Kodiak field trial' : 'Optional';
+  };
+  why.addEventListener('change', sync);
   const body = el('div', {},
-    f.status === 'hold' && f.holdInfo ? el('div', { class: 'release-status danger' }, el('div', { class: 'rs-line' }, el('b', {}, 'On hold: '), f.holdInfo.summary),
-      f.holdInfo.conformsNow === false ? el('div', { class: 'rs-line' }, 'The release gate is not met, so this lot cannot be released from hold yet (Product Release shows what is missing).')
-        : f.holdInfo.conformsNow === true ? el('div', { class: 'rs-line' }, 'The release gate is met: a Quality Manager can release it from hold here or from Product Release.') : null) : null,
-    el('div', { class: 'form-row' },
-      field('Units on hand', el('input', { type: 'number', id: 'f_qty', value: f.qty, min: '0' })),
-      f.status === 'pending_release'
-        ? field('Status', el('div', {}, fgStatusBadge(f.status), el('div', { class: 'help' }, 'Set by the Product Release process (Product Release tab).')))
-        : field('Status', selectFrom('', [['on_hand', 'On hand'], ['hold', 'Hold / QA'], ['sold', 'Sold / shipped']], null, 'f_status'))),
-    el('div', { class: 'form-row' },
-      field('Final TDS / pH (from the run)', el('div', { class: 'help' }, (f.tds != null ? fmt(f.tds, 2) + ' %' : '—') + ' / ' + (f.ph != null ? fmt(f.ph, 2) : '—') + '  — the run’s Packaging QC Check; amend the run to correct it')),
-      field('Location', el('input', { id: 'f_loc', value: f.location || '' }))),
-    field('Reason for the change', el('input', { id: 'f_reason', placeholder: 'Required when status or units change' })),
-    el('div', { class: 'help' }, 'Only a Production or Quality Manager can change units or status (placing a lot on hold, or releasing it from hold, is for a Quality Manager). Every change is recorded in the audit trail with your name and the reason. Moving a lot to another location is open to everyone.'));
-  if (f.status !== 'pending_release') body.querySelector('#f_status').value = f.status;
-  modal('Edit FG lot ' + f.lot, body, async () => {
-    const payload = { location: body.querySelector('#f_loc').value };
-    const q = +body.querySelector('#f_qty').value, st = body.querySelector('#f_status') ? body.querySelector('#f_status').value : f.status;
-    if (q !== f.qty) payload.qty = q;
-    if (st !== f.status) payload.status = st;
-    if (payload.qty !== undefined || payload.status !== undefined) payload.reason = body.querySelector('#f_reason').value;
-    await api('PUT', '/fg/' + f.id, payload);
-    toast('Updated'); render();
+    el('div', { class: 'summary-line' }, sl('Lot', f.lot), sl('Pack', f.packageSize), sl('Units on hand now', fmt(f.qty)), sl('Status', fgStatusBadge(f.status))),
+    el('div', { class: 'form-row' }, field('Units on hand', qty), field(reqLabel('Reason'), why)),
+    lossRow, noteRow,
+    el('div', { class: 'help' }, 'Change the units only for one of the listed reasons. A move to another location is Move; a quality problem is Put on hold (Quality Manager); '
+      + 'units sold leave on a shipment; a packaging entry error is corrected by amending the run. Every change is recorded in the audit trail with your name and the reason.'),
+    !reasons.length ? el('div', { class: 'error' }, 'No reasons are set up: an administrator adds them in Admin > Finished-goods unit changes.') : null);
+  sync();
+  modal('Edit units — ' + f.lot, body, async () => {
+    const q = Number(qty.value);
+    if (qty.value.trim() === '' || !(q >= 0)) throw new Error('Enter the units on hand (zero or more).');
+    if (q === f.qty) throw new Error('The units are unchanged.');
+    if (!why.value) throw new Error('Choose the reason.');
+    await api('PUT', '/fg/' + f.id, { qty: q, reasonId: +why.value, note: note.value.trim() || null, lossReportNo: lossNo.value.trim() || null });
+    toast('Units updated'); render();
   }, 'Save');
+}
+// KW-108: put finished-goods lots on hold for a quality problem, or release them (a Quality Manager; a reason is required and goes in the audit trail). The location never changes.
+function holdFG(lots, hold) {
+  const reason = el('input', { placeholder: hold ? 'e.g. customer complaint about odour, waiting for a re-test' : 'e.g. re-test passed, complaint closed' });
+  const names = lots.map(f => f.lot);
+  const f = lots.length === 1 ? lots[0] : null;
+  modal((hold ? 'Put on hold: ' : 'Release from hold: ') + (names.length === 1 ? names[0] : names.length + ' lots'), el('div', {},
+    !hold && f && f.holdInfo ? el('div', { class: 'release-status danger' }, el('div', { class: 'rs-line' }, el('b', {}, 'On hold: '), f.holdInfo.summary),
+      f.holdInfo.conformsNow === false ? el('div', { class: 'rs-line' }, 'The release gate is not met, so this lot cannot be released from hold yet (Product Release shows what is missing).') : null) : null,
+    el('div', { class: 'help' }, hold
+      ? 'The lot stays where it is; its status becomes Hold, so it cannot be shipped until a Quality Manager releases it.'
+      : 'The lot stays where it is and goes back On hand. A lot of a released run is released only when its release gate is met (Product Release shows what is missing).'),
+    names.length > 1 ? el('div', { class: 'help' }, names.join(', ')) : null,
+    field('Reason (required)', reason)), async () => {
+    if (reason.value.trim().length < 3) throw new Error('Enter the reason.');
+    const r = await api('POST', '/fg/hold', { ids: lots.map(f => f.id), hold, reason: reason.value.trim() });
+    toast((hold ? 'On hold: ' : 'Released: ') + r.changed + ' lot' + (r.changed === 1 ? '' : 's')); render();
+  }, hold ? 'Put on hold' : 'Release');
+}
+// KW-108: where a Move sends something -- the ACTIVE locations of the admin list, never free text (so a place has one spelling, and QAQC Hold, a status, is not offered).
+function locationPicker(id, current) {
+  const names = ((State.ref && State.ref.locations) || []).filter(n => n !== current);
+  return selectFrom('', [['', 'Choose a location…'], ...names.map(n => [n, n])], null, id);
 }
 
 /* ---------------- Shipping ---------------- */
@@ -6966,7 +7095,7 @@ async function pageConsumables(v) {
     if (opts.showMaker === 'full') { headers.push('Grade / form'); bools.push(false); }
     if (opts.showSds) { headers.push('SDS'); bools.push(false); }
     if (opts.showVolume) { headers.push('Volume (L)'); bools.push(true); }
-    headers.push('Location', 'On hand', 'Reorder at', 'Cost/unit', '', 'Actions');
+    headers.push('Stock by location', 'On hand (total)', 'Reorder at', 'Cost/unit', '', 'Actions');
     bools.push(false, true, true, true, false, false);
     const rowItems = [];                         // row index -> item (null for a group heading), for the row-click history
     const makeRow = c => {
@@ -6983,7 +7112,7 @@ async function pageConsumables(v) {
       // so their on-hand quantity displays with no
       // decimals; reagents (kg of Citric Acid, etc.) keep their fractional display.
       const onHandText = fmt(c.onHand, opts.wholeUnits ? 0 : 1) + ' ' + c.unit;
-      row.push(c.location || '—', c.lastCountedAt ? el('span', { title: 'Last counted ' + fmtWhen(c.lastCountedAt) + (c.lastCountedBy ? ' by ' + c.lastCountedBy : '') }, onHandText) : onHandText, fmt(c.reorderLevel, 1),
+      row.push(stockLocationsCell(c, opts.wholeUnits ? 0 : 1), c.lastCountedAt ? el('span', { title: 'Last counted ' + fmtWhen(c.lastCountedAt) + (c.lastCountedBy ? ' by ' + c.lastCountedBy : '') }, onHandText) : onHandText, fmt(c.reorderLevel, 1),
         c.costPerUnit != null ? '$' + fmt(c.costPerUnit, 2) : '—',
         badge(c.low ? 'low' : 'ok', c.low ? 'LOW' : 'OK'),
         rowActions([['Receive', () => adjustC(c, 1)], ['Adjust', () => adjustStock(c)], ['Lots' + (c.lotCount ? ' (' + c.lotCount + ')' : ''), () => openItemLots(c)],
@@ -7016,6 +7145,23 @@ async function pageConsumables(v) {
   }
   draw();
 }
+// KW-108: stock of one item at several locations. The item's On hand is the total; each location keeps its own balance. Receive, count and "used outside production"
+// name a location (default the item's own); runs, CIP and pre-processing draw at the processing site (Admin > Locations).
+const activeStockLocations = () => ((State.ref && State.ref.stockLocations) || []).filter(l => l.active).map(l => l.name);
+function stockLocationSelect(c, current) {
+  const names = activeStockLocations();
+  const pick = current || c.homeLocation || (State.ref && State.ref.processingLocation) || '';
+  if (pick && !names.includes(pick)) names.push(pick);
+  const s = selectFrom('', names.map(n => [n, n + (State.ref && n === State.ref.processingLocation ? ' (processing site)' : '')]));
+  s.value = pick;
+  return s;
+}
+const stockAt = (c, loc) => ((c.stock || []).find(s => s.location === loc) || { onHand: 0 }).onHand;
+function stockLocationsCell(c, digits) {
+  const st = c.stock || [];
+  if (!st.length) return c.homeLocation || c.location || '—';
+  return el('div', { class: 'stock-locs' }, ...st.map(s => el('div', { class: s.onHand < 0 ? 'neg' : '' }, s.location + ': ', el('b', {}, fmt(s.onHand, digits) + ' ' + c.unit))));
+}
 const STOCK_UNITS = ['kg', 'g', 'L', 'mL', 'ea'];
 const COUNT_REASONS = ['Stocktake correction', 'Damaged', 'Expired', 'Spill or loss', 'Found or returned', 'Other'];
 const DOC_KINDS = [['invoice', 'Invoice'], ['delivery', 'Delivery document (BOL / packing slip)'], ['coa', 'Certificate of analysis'], ['freight', 'Freight invoice'], ['other', 'Other']];
@@ -7032,8 +7178,17 @@ async function uploadReceiptDocs(rid, files0, kind) {
 // a shortage comes out of the earliest-expiry lot); USED records stock that left without being counted (a spill, lab or R&D use, a discard).
 function adjustStock(c) {
   const whole = c.isContainer;
-  const modeSel = selectFrom('', [['count', 'Count: set the stock to what is on the shelf'], ['used', 'Used outside production, lost or discarded']]);
+  const modeSel = selectFrom('', [['count', 'Count: set the stock to what is on the shelf'], ['used', 'Used outside production, lost or discarded'],
+    ['transfer', 'Transfer: move stock to another location']]);
   const hold = el('div', {});
+  const locSel = stockLocationSelect(c);                                   // KW-108: the location counted / used at
+  const fromSel = stockLocationSelect(c, (c.stock || []).length ? c.stock.slice().sort((a, b) => b.onHand - a.onHand)[0].location : null);
+  const toSel = stockLocationSelect(c);
+  const tQty = el('input', { type: 'number', min: '0', step: whole ? '1' : 'any', value: '' });
+  const tWhy = el('input', { placeholder: 'e.g. trucked to Port Edward for the next runs' });
+  const tNote = el('div', { class: 'help', style: 'font-weight:600' });
+  const showT = () => { tNote.textContent = 'At ' + fromSel.value + ': ' + fmt(stockAt(c, fromSel.value), whole ? 0 : 2) + ' ' + c.unit + '  ·  at ' + toSel.value + ': ' + fmt(stockAt(c, toSel.value), whole ? 0 : 2) + ' ' + c.unit; };
+  [fromSel, toSel].forEach(x => x.addEventListener('change', showT));
   const packSel = c.packs && c.packs.length ? selectFrom('', [['', '— none, type the total —'], ...c.packs.map(p => [String(p.id), p.name + ' (' + fmt(p.qtyPerPack, 2) + ' ' + c.unit + ')'])]) : null;
   const packN = el('input', { type: 'number', min: '0', step: '1', placeholder: 'number of full packs' });
   const packNField = field('Full packs', packN);
@@ -7051,24 +7206,31 @@ function adjustStock(c) {
     return loose;
   };
   function showDiff() {
-    const n = counted();
-    if (n == null || Number.isNaN(n)) { diff.textContent = 'On hand in KelpWorks: ' + fmt(c.onHand, whole ? 0 : 2) + ' ' + c.unit; return; }
-    const d = Math.round((n - c.onHand) * 1e6) / 1e6;
-    diff.textContent = 'On hand in KelpWorks: ' + fmt(c.onHand, whole ? 0 : 2) + ' ' + c.unit + '  ·  counted ' + fmt(n, 2) + '  ·  ' + (d === 0 ? 'no difference' : (d > 0 ? 'surplus +' : 'shortage ') + fmt(d, 2) + ' ' + c.unit);
+    const n = counted(), have = stockAt(c, locSel.value);
+    const head = 'On hand in KelpWorks at ' + locSel.value + ': ' + fmt(have, whole ? 0 : 2) + ' ' + c.unit;
+    if (n == null || Number.isNaN(n)) { diff.textContent = head; return; }
+    const d = Math.round((n - have) * 1e6) / 1e6;
+    diff.textContent = head + '  ·  counted ' + fmt(n, 2) + '  ·  ' + (d === 0 ? 'no difference' : (d > 0 ? 'surplus +' : 'shortage ') + fmt(d, 2) + ' ' + c.unit);
   }
+  locSel.addEventListener('change', showDiff);
   [packSel, packN, looseInp].forEach(x => x && x.addEventListener('input', showDiff));
   if (packSel) packSel.addEventListener('change', () => { syncPack(); showDiff(); });
   function draw() {
     hold.innerHTML = '';
-    if (modeSel.value === 'count') {
-      hold.append(diff,
+    if (modeSel.value === 'transfer') {
+      hold.append(el('div', { class: 'form-row' }, field('From', fromSel), field('To', toSel)), tNote,
+        el('div', { class: 'form-row' }, field('Quantity (' + c.unit + ')', tQty), field('Reason', tWhy)),
+        el('div', { class: 'help' }, 'The item’s total does not change. Two lines go to its history (out of one location, into the other) with your name, the date and the reason.'));
+      showT();
+    } else if (modeSel.value === 'count') {
+      hold.append(field('Location counted', locSel), diff,
         packSel ? el('div', { class: 'form-row' }, field('Pack size (optional)', packSel), packNField) : null,
         field(packSel ? 'Loose, or the total if no pack size (' + c.unit + ')' : 'Counted (' + c.unit + ')', looseInp),
         el('div', { class: 'form-row' }, field('Reason for the difference', reasonSel), field('Note', note)),
         el('div', { class: 'help' }, 'The difference is written to the item’s history with your name and the date. A shortage is taken from the lot that expires first; a surplus is stock that is not in a lot.'));
       syncPack(); showDiff();
     } else {
-      hold.append(field('Quantity used (' + c.unit + ')', amt), field('Reason / reference', why),
+      hold.append(el('div', { class: 'form-row' }, field('Location', locSel), field('Quantity used (' + c.unit + ')', amt)), field('Reason / reference', why),
         el('div', { class: 'help' }, 'For stock that leaves without a production run: a spill, lab or R&D use, a discard. To correct the stock to a physical count, choose Count instead.'));
     }
   }
@@ -7077,15 +7239,20 @@ function adjustStock(c) {
     sl('Last counted', c.lastCountedAt ? fmtWhen(c.lastCountedAt) + (c.lastCountedBy ? ' by ' + c.lastCountedBy : '') : 'never')), field('What are you recording?', modeSel), hold);
   draw();
   modal('Adjust ' + c.name, body, async () => {
-    if (modeSel.value === 'count') {
+    if (modeSel.value === 'transfer') {
+      const q = +tQty.value || 0;
+      if (q <= 0) throw new Error('Enter a quantity greater than 0.');
+      await api('POST', '/consumables/' + c.id + '/transfer', { fromLocation: fromSel.value, toLocation: toSel.value, qty: q, reason: tWhy.value });
+      toast('Moved ' + fmt(q, 2) + ' ' + c.unit + ' from ' + fromSel.value + ' to ' + toSel.value);
+    } else if (modeSel.value === 'count') {
       const n = counted();
       if (n == null || Number.isNaN(n)) throw new Error('Enter the quantity you counted.');
-      const r = await api('POST', '/consumables/' + c.id + '/count', { counted: n, reason: reasonSel.value, note: note.value });
-      toast(r.delta === 0 ? 'Counted: no difference' : 'Stock corrected by ' + (r.delta > 0 ? '+' : '') + fmt(r.delta, 2) + ' ' + c.unit);
+      const r = await api('POST', '/consumables/' + c.id + '/count', { counted: n, reason: reasonSel.value, note: note.value, location: locSel.value });
+      toast(r.delta === 0 ? 'Counted: no difference' : 'Stock at ' + r.location + ' corrected by ' + (r.delta > 0 ? '+' : '') + fmt(r.delta, 2) + ' ' + c.unit);
     } else {
       const q = +amt.value || 0;
       if (q <= 0) throw new Error('Enter a quantity greater than 0.');
-      await api('POST', '/consumables/' + c.id + '/adjust', { delta: -q, reason: why.value || 'Used' });
+      await api('POST', '/consumables/' + c.id + '/adjust', { delta: -q, reason: why.value || 'Used', location: locSel.value });
       toast('Stock updated');
     }
     render();
@@ -7367,7 +7534,7 @@ async function receiveStock(c) {
   const packaging = c.isContainer;
   const inp = (attrs, v) => el('input', Object.assign({}, attrs || {}, v != null ? { value: v } : {}));
   c = Object.assign({}, c, { suppliers: ((await api('GET', '/consumables/' + c.id + '/suppliers')).suppliers) || [] });
-  const supPick = supplierPicker(c, last && last.supplier || ''), rec = inp({ type: 'date' }, today);
+  const supPick = supplierPicker(c, last && last.supplier || ''), rec = inp({ type: 'date' }, today), recLoc = stockLocationSelect(c);
   const inv = inp({ placeholder: 'supplier invoice number' }), invDate = inp({ type: 'date' }), po = inp({ placeholder: 'your PO number' }), ord = inp({ placeholder: 'supplier order / sales order' });
   const doc = inp({ placeholder: 'bill of lading / packing slip / PRO' }), car = inp({ placeholder: 'carrier' }), ship = inp({ type: 'date' });
   const code = inp({ placeholder: 'supplier product code (optional)' }, last && last.supplierItemCode || '');
@@ -7481,7 +7648,7 @@ async function receiveStock(c) {
       el('div', { class: 'form-row' }, field('Invoice or delivery document (PDF, JPG or PNG)', readFile), el('div', { class: 'field' }, el('label', {}, ' '), readBtn)),
       readStatus, readWarn, linePick, readSaid),
     el('h4', { style: 'margin:0 0 4px' }, 'Delivery'),
-    el('div', { class: 'form-row' }, field('Supplier', supPick.node), field('Received date', rec)),
+    el('div', { class: 'form-row' }, field('Supplier', supPick.node), field('Received date', rec), field('Put away at', recLoc)),
     el('div', { class: 'form-row' }, field('Invoice number', inv), field('Invoice date', invDate)),
     el('div', { class: 'form-row' }, field('PO number', po), field('Supplier order number', ord)),
     el('div', { class: 'form-row' }, field('Delivery document no.', doc), field('Carrier', car), field('Ship date', ship)),
@@ -7508,7 +7675,7 @@ async function receiveStock(c) {
     const supplier = await supPick.resolve();
     const r = await api('POST', '/consumables/' + c.id + '/receive', { supplier, receivedDate: rec.value, invoiceNo: inv.value, invoiceDate: invDate.value, poNumber: po.value, orderNo: ord.value,
       deliveryDoc: doc.value, carrier: car.value, shipDate: ship.value, arrivalCondition: cond.value, conditionNote: condNote.value, notes: nt.value, lines,
-      currency: cur.value, freight: frt.value, tax: tax.value, invoiceTotal: tot.value, readId });
+      currency: cur.value, freight: frt.value, tax: tax.value, invoiceTotal: tot.value, readId, location: recLoc.value });
     let msg = 'Received as ' + (r.lots.length > 1 ? r.lots.length + ' lots' : 'lot ' + r.lot.lotCode);
     if (files.files.length) {
       try { await uploadReceiptDocs(r.receiptId, [...files.files], kind.value); msg += ' with ' + files.files.length + ' document' + (files.files.length === 1 ? '' : 's'); }
@@ -7842,11 +8009,12 @@ function consumableHistoryTable(log) {
   // Same "~10 rows then scroll" pattern as the Feedstock Stability log.
   return el('div', { class: 'tablewrap stability-log-scroll', style: 'margin-top:6px' },
     el('table', {},
-      el('thead', {}, el('tr', {}, el('th', {}, 'When'), el('th', { class: 'num' }, 'Change'),
+      el('thead', {}, el('tr', {}, el('th', {}, 'When'), el('th', { class: 'num' }, 'Change'), el('th', {}, 'Location'),
         el('th', {}, 'Reason'), el('th', {}, 'Reference'), el('th', {}, 'By'))),
       el('tbody', {}, ...log.map(r => el('tr', {},
         el('td', { class: 'muted' }, fmtWhen(r.createdAt)),
         el('td', { class: 'num' }, el('b', {}, (r.delta > 0 ? '+' : '') + fmt(r.delta, r.delta % 1 ? 2 : 0))),
+        el('td', {}, r.location || '—'),
         el('td', {}, r.reason || '—'),
         el('td', { class: 'muted' }, r.ref || '—'),
         el('td', {}, r.userName || '—'))))));
@@ -9914,7 +10082,7 @@ async function openPreprocBatch(id, section) {
   const picks = new Set();
   async function loadPickTotes() {
     const r = await api('GET', '/totes?status=in_stock');
-    pickTotes = r.totes.filter(t => ['Coarse', 'Whole'].includes(t.grind || 'Coarse') && t.location !== 'QAQC Hold');
+    pickTotes = r.totes.filter(t => ['Coarse', 'Whole'].includes(t.grind || 'Coarse') && t.status === 'in_stock');
     drawPick();
   }
   function drawPick() {
@@ -9972,7 +10140,7 @@ async function openPreprocBatch(id, section) {
           const r = await api('POST', '/totes/' + i.toteLotId + '/characterize', vals);
           if (r.rejected) {
             apply(await api('DELETE', '/preproc/' + id + '/inputs/' + i.toteLotId));
-            toast(i.lot + ' rejected — moved to QAQC Hold and removed from this batch.');
+            toast(i.lot + ' rejected — put on hold and removed from this batch.');
             await loadPickTotes(); drawPicked();
           }
         },
@@ -9991,7 +10159,7 @@ async function openPreprocBatch(id, section) {
     pickSummary.innerHTML = ''; pickSummary.append(sl('Totes', B.inputs.length), sl('Input', fmt(kg, 1) + ' kg'), sl('Volume', fmt(vol, 0) + ' L'));
   };
   const sPick = preSection('Feedstock pick list', [
-    el('div', { class: 'help', style: 'margin-bottom:6px' }, 'Only coarse or whole totes in stock (not on QAQC Hold) are offered. Pulled totes are locked to this batch until it is completed or discarded.'),
+    el('div', { class: 'help', style: 'margin-bottom:6px' }, 'Only coarse or whole totes in stock (not on hold) are offered. Pulled totes are locked to this batch until it is completed or discarded.'),
     el('div', { class: 'form-row' }, field('Search', qInp), field('Species', spSel), field('Site', siteSel)),
     pickHost, el('div', { style: 'margin:8px 0' }, addBtn),
     pickSummary, pickedHost],
@@ -10490,6 +10658,8 @@ async function pageAdmin(v) {
   await drawAdminDestinations(v);
   await drawAdminLossCauses(v);
   await drawAdminSampleContainers(v);
+  await drawAdminLocations(v);
+  await drawAdminFgReasons(v);
   await drawAdminGradeRules(v);
 }
 // KW-100: where product is sold, and whether heavy-metals results are needed before it ships there. A customer points at one (Customers > Edit); product that is only

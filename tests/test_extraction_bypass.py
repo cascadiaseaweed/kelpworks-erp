@@ -41,7 +41,7 @@ def missing(admin, rid):
 
 
 def finalize(admin, rid, totes):
-    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     return admin.post("/api/production/drafts/%d/finalize" % rid, body)
 
 

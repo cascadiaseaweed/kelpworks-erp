@@ -59,7 +59,7 @@ def finalize_run(client, tote_ids, sku="KELPIVEX", pack=(("New 1,000 L IBC Tote"
     """Draft a production run on these totes, fill every required field, add packaging, and (by default) finalize it.
     Returns (run_id, finalize Response or None)."""
     details = {str(t): feedstock_detail() for t in tote_ids}
-    body = {"sku": sku, "toteIds": tote_ids, "feedstockDetails": details, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": sku, "toteIds": tote_ids, "feedstockDetails": details, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     r = client.post("/api/production/drafts", body)
     r.raise_for_status()
     rid = r.json["run"]["id"]

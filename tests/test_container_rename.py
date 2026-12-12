@@ -53,7 +53,7 @@ def on_hand(srv, cid):
 
 
 def finalize_draft(admin, rid, ids):
-    body = {"sku": "KELPIVEX", "toteIds": ids, "feedstockDetails": {str(t): feedstock_detail() for t in ids}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": ids, "feedstockDetails": {str(t): feedstock_detail() for t in ids}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     return admin.post("/api/production/drafts/%d/finalize" % rid, body)
 
 

@@ -122,7 +122,7 @@ def test_a_tote_that_was_inspected_for_a_run_cannot_be_deleted(srv, admin):
     totes = harvest_totes(admin, 2)
     rid, _ = finalize_run(admin, totes, finalize=False)
     details = {str(totes[0]): feedstock_detail(), str(totes[1]): dict(feedstock_detail(), decision="rejected", rejectionReason="smell")}
-    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": details, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": details, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     assert admin.post("/api/production/drafts/%d/finalize" % rid, body).ok                # the second tote is rejected at finalize: it goes to QAQC Hold
     rejected = totes[1]
     assert sql(srv, "SELECT status FROM tote_lots WHERE id=?", (rejected,)) == [("hold",)]
@@ -256,7 +256,7 @@ def test_saving_the_draft_releases_a_locked_tote_that_is_no_longer_selected(srv,
     rid, _ = finalize_run(admin, totes, finalize=False)                                # both totes are locked to the draft
     assert {r[0] for r in sql(srv, "SELECT status FROM tote_lots WHERE id IN (?,?)", tuple(totes))} == {"wip"}
     keep = totes[:1]
-    body = {"sku": "KELPIVEX", "toteIds": keep, "feedstockDetails": {str(totes[0]): feedstock_detail()}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": keep, "feedstockDetails": {str(totes[0]): feedstock_detail()}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     assert admin.put("/api/production/drafts/%d" % rid, body).status == 200
     assert sql(srv, "SELECT status, run_id FROM tote_lots WHERE id=?", (totes[1],)) == [("in_stock", None)]            # back in stock, free for any run
     assert sql(srv, "SELECT status, run_id FROM tote_lots WHERE id=?", (totes[0],)) == [("wip", rid)]                  # the selected one stays locked

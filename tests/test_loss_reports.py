@@ -426,7 +426,7 @@ def test_a_loss_report_never_moves_stock_the_ledger_or_a_lot_or_tote_status(srv,
 def loss_draft(client, n_totes=1, with_stages=False):
     """A draft run on fresh totes with no packaging and (unless asked) no production-log entries."""
     totes = harvest_totes(client, n_totes)
-    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     r = client.post("/api/production/drafts", body)
     r.raise_for_status()
     return r.json["run"]["id"], totes, body

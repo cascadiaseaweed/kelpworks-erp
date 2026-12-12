@@ -141,7 +141,8 @@ def world(tmp_path):
             d.mkdir(parents=True, exist_ok=True)
             (d / fn).write_bytes(JPG)
         mapping = {"assumptionsAcceptedBy": "N. Wrana 2026-10-26", "ksorbateStockPct": 25,
-                   "lots": {"1": {"sku": "KELPIVEX", "release": "grandfather"}, "2": {"sku": "KELPIVEX", "release": "review"}, "3": {"sku": "KELPIVEX", "release": "review"}}}
+                   "lots": {"1": {"sku": "KELPIVEX", "release": "grandfather", "location": "port edward facility"},          # the paper says "Port Edward" (KW-108: not on the list)
+                            "2": {"sku": "KELPIVEX", "release": "review", "location": "Port Edward Facility"}, "3": {"sku": "KELPIVEX", "release": "review", "location": "Port Edward Facility"}}}
         mp = str(tmp_path / "mapping.json")
         with open(mp, "w") as f:
             json.dump(mapping, f)
@@ -244,6 +245,16 @@ def test_preflight_needs_the_setting_on_stock_totes_and_a_real_container(world):
     assert code == 2 and world["totes"][5] in out and "not in Feedstock Inventory" in out
 
 
+def test_preflight_refuses_a_location_that_is_not_on_the_list(world):
+    """KW-108: the paper log says "Port Edward"; the server's list has "Port Edward Facility". The tool never guesses: the mapping must name the location."""
+    mapping = json.loads(json.dumps(world["mapping"]))
+    del mapping["lots"]["2"]["location"]
+    json.dump(mapping, open(world["mp"], "w"))
+    code, out = run_tool(world, "--preflight")
+    assert code == 2 and "Lot 2: the location 'Port Edward' is not on this server's location list (" in out and "Port Edward Facility)" in out
+    assert "Lot 1: the location" not in out and "Lot 3: the location" not in out
+
+
 def test_preflight_is_read_only(world):
     before = sql(world["srv"], "SELECT (SELECT COUNT(*) FROM production_runs), (SELECT COUNT(*) FROM tote_lots WHERE status!='in_stock'), (SELECT COUNT(*) FROM consumable_txns)")
     code, out = run_tool(world, "--preflight")
@@ -267,7 +278,7 @@ def test_the_three_lots_are_loaded_in_date_order_with_everything_the_paper_log_s
     ids = [runs[l]["id"] for l in ("PR-20260727-001", "PR-20260727-002", "PR-20260729-003")]
     assert ids == sorted(ids)                                                                           # created oldest first
     r1, r2, r3 = (runs[l] for l in ("PR-20260727-001", "PR-20260727-002", "PR-20260729-003"))
-    assert (r1["runDate"], r1["status"], r1["sku"], r1["operators"], r1["location"]) == ("2026-07-27", "completed", "KELPIVEX", "DP, AL", "Port Edward")
+    assert (r1["runDate"], r1["status"], r1["sku"], r1["operators"], r1["location"]) == ("2026-07-27", "completed", "KELPIVEX", "DP, AL", "Port Edward Facility")   # spelled as the list spells it
     assert r1["finalizedAt"].startswith("2026-07-27T12:00") and r3["finalizedAt"].startswith("2026-07-29T12:00")          # stamped as of the run date
     assert r1["historical"]["release"] == "grandfather" and r2["historical"]["release"] == "review" and r1["historical"]["deductInventory"] is True
     assert r1["release"]["state"] == "legacy" and r2["release"]["state"] == "pending_review"
@@ -439,7 +450,8 @@ def special(tmp_path):
             d.mkdir(parents=True, exist_ok=True)
             (d / fn).write_bytes(JPG)
         mapping = {"assumptionsAcceptedBy": "N. Wrana 2026-11-12", "ksorbateStockPct": 25, "lotNumberFormat": "PR-{date}-{no:03d}",
-                   "lots": {"10": {"sku": "KELPIVEX", "release": "review"}, "12": {"sku": "KELPIVEX", "release": "review"}, "13": {"sku": "KELPIVEX", "release": "grandfather"}}}
+                   "lots": {"10": {"sku": "KELPIVEX", "release": "review", "location": "Port Edward Facility"}, "12": {"sku": "KELPIVEX", "release": "review", "location": "Port Edward Facility"},
+                            "13": {"sku": "KELPIVEX", "release": "grandfather", "location": "Port Edward Facility"}}}
         mp = str(tmp_path / "mapping.json")
         with open(mp, "w") as f:
             json.dump(mapping, f)

@@ -50,8 +50,6 @@
     }
   ],
   "locations": [
-    "Glenwood Warehouse",
-    "Dock+",
     "Port Alberni"
   ],
   "consumables": [
@@ -99,7 +97,7 @@
   "tote_lots": [
     {
       "lot_number": "JAM-SL-20260504-003",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-04",
       "tote_number": 3,
@@ -111,7 +109,7 @@
     },
     {
       "lot_number": "JAM-SL-20260504-007",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-04",
       "tote_number": 7,
@@ -123,7 +121,7 @@
     },
     {
       "lot_number": "JAM-SL-20260504-008",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-04",
       "tote_number": 8,
@@ -135,7 +133,7 @@
     },
     {
       "lot_number": "JAM-SL-20260504-009",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-04",
       "tote_number": 9,
@@ -147,7 +145,7 @@
     },
     {
       "lot_number": "JAM-SL-20260504-011",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-04",
       "tote_number": 11,
@@ -159,7 +157,7 @@
     },
     {
       "lot_number": "JAM-SL-20260504-013",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-04",
       "tote_number": 13,
@@ -171,7 +169,7 @@
     },
     {
       "lot_number": "JAM-SL-20260504-015",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-04",
       "tote_number": 15,
@@ -183,7 +181,7 @@
     },
     {
       "lot_number": "JAM-SL-20260504-016",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-04",
       "tote_number": 16,
@@ -195,7 +193,7 @@
     },
     {
       "lot_number": "JAM-SL-20260504-017",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-04",
       "tote_number": 17,
@@ -207,7 +205,7 @@
     },
     {
       "lot_number": "JAM-SL-20260504-019",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-04",
       "tote_number": 19,
@@ -219,7 +217,7 @@
     },
     {
       "lot_number": "JAM-SL-20260504-020",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-04",
       "tote_number": 20,
@@ -231,7 +229,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-001",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 1,
@@ -243,7 +241,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-002",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 2,
@@ -255,7 +253,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-003",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 3,
@@ -267,7 +265,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-004",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 4,
@@ -279,7 +277,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-005",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 5,
@@ -291,7 +289,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-006",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 6,
@@ -303,7 +301,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-007",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 7,
@@ -315,7 +313,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-008",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 8,
@@ -327,7 +325,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-009",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 9,
@@ -339,7 +337,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-010",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 10,
@@ -351,7 +349,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-011",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 11,
@@ -363,7 +361,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-012",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 12,
@@ -375,7 +373,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-013",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 13,
@@ -387,7 +385,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-014",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 14,
@@ -399,7 +397,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-015",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 15,
@@ -411,7 +409,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-016",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 16,
@@ -423,7 +421,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-017",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 17,
@@ -435,7 +433,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-018",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 18,
@@ -447,7 +445,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-019",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 19,
@@ -459,7 +457,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-020",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 20,
@@ -471,7 +469,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-021",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 21,
@@ -483,7 +481,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-022",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 22,
@@ -495,7 +493,7 @@
     },
     {
       "lot_number": "JAM-SL-20260506-023",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-06",
       "tote_number": 23,
@@ -507,7 +505,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-001",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 1,
@@ -519,7 +517,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-002",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 2,
@@ -531,7 +529,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-003",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 3,
@@ -543,7 +541,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-004",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 4,
@@ -555,7 +553,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-005",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 5,
@@ -567,7 +565,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-006",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 6,
@@ -579,7 +577,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-007",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 7,
@@ -591,7 +589,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-008",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 8,
@@ -603,7 +601,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-009",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 9,
@@ -615,7 +613,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-010",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 10,
@@ -627,7 +625,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-011",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 11,
@@ -639,7 +637,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-012",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 12,
@@ -651,7 +649,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-013",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 13,
@@ -663,7 +661,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-014",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 14,
@@ -675,7 +673,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-015",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 15,
@@ -687,7 +685,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-016",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 16,
@@ -699,7 +697,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-017",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 17,
@@ -711,7 +709,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-018",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 18,
@@ -723,7 +721,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-019",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 19,
@@ -735,7 +733,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-020",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 20,
@@ -747,7 +745,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-021",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 21,
@@ -759,7 +757,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-022",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 22,
@@ -771,7 +769,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-023",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 23,
@@ -783,7 +781,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-024",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 24,
@@ -795,7 +793,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-025",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 25,
@@ -807,7 +805,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-026",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 26,
@@ -819,7 +817,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-027",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 27,
@@ -831,7 +829,7 @@
     },
     {
       "lot_number": "JAM-SL-20260508-028",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-08",
       "tote_number": 28,
@@ -843,7 +841,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-001",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 1,
@@ -855,7 +853,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-002",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 2,
@@ -867,7 +865,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-003",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 3,
@@ -879,7 +877,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-004",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 4,
@@ -891,7 +889,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-005",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 5,
@@ -903,7 +901,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-006",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 6,
@@ -915,7 +913,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-007",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 7,
@@ -927,7 +925,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-008",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 8,
@@ -939,7 +937,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-009",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 9,
@@ -951,7 +949,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-010",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 10,
@@ -963,7 +961,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-011",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 11,
@@ -975,7 +973,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-012",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 12,
@@ -987,7 +985,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-013",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 13,
@@ -999,7 +997,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-014",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 14,
@@ -1011,7 +1009,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-015",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 15,
@@ -1023,7 +1021,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-016",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 16,
@@ -1035,7 +1033,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-017",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 17,
@@ -1047,7 +1045,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-018",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 18,
@@ -1059,7 +1057,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-019",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 19,
@@ -1071,7 +1069,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-020",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 20,
@@ -1083,7 +1081,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-021",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 21,
@@ -1095,7 +1093,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-022",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 22,
@@ -1107,7 +1105,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-023",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 23,
@@ -1119,7 +1117,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-024",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 24,
@@ -1131,7 +1129,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-025",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 25,
@@ -1143,7 +1141,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-026",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 26,
@@ -1155,7 +1153,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-027",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 27,
@@ -1167,7 +1165,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-028",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 28,
@@ -1179,7 +1177,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-029",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 29,
@@ -1191,7 +1189,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-030",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 30,
@@ -1203,7 +1201,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-031",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 31,
@@ -1215,7 +1213,7 @@
     },
     {
       "lot_number": "JAM-SL-20260510-032",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-10",
       "tote_number": 32,
@@ -1227,7 +1225,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-001",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 1,
@@ -1239,7 +1237,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-002",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 2,
@@ -1251,7 +1249,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-003",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 3,
@@ -1263,7 +1261,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-004",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 4,
@@ -1275,7 +1273,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-005",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 5,
@@ -1287,7 +1285,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-006",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 6,
@@ -1299,7 +1297,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-007",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 7,
@@ -1311,7 +1309,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-008",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 8,
@@ -1323,7 +1321,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-009",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 9,
@@ -1335,7 +1333,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-010",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 10,
@@ -1347,7 +1345,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-011",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 11,
@@ -1359,7 +1357,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-012",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 12,
@@ -1371,7 +1369,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-013",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 13,
@@ -1383,7 +1381,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-014",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 14,
@@ -1395,7 +1393,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-015",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 15,
@@ -1407,7 +1405,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-016",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 16,
@@ -1419,7 +1417,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-017",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 17,
@@ -1431,7 +1429,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-018",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 18,
@@ -1443,7 +1441,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-019",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 19,
@@ -1455,7 +1453,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-020",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 20,
@@ -1467,7 +1465,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-021",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 21,
@@ -1479,7 +1477,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-022",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 22,
@@ -1491,7 +1489,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-023",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 23,
@@ -1503,7 +1501,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-024",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 24,
@@ -1515,7 +1513,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-025",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 25,
@@ -1527,7 +1525,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-026",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 26,
@@ -1539,7 +1537,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-027",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 27,
@@ -1551,7 +1549,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-028",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 28,
@@ -1563,7 +1561,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-029",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 29,
@@ -1575,7 +1573,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-030",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 30,
@@ -1587,7 +1585,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-031",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 31,
@@ -1599,7 +1597,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-032",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 32,
@@ -1611,7 +1609,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-033",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 33,
@@ -1623,7 +1621,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-034",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 34,
@@ -1635,7 +1633,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-035",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 35,
@@ -1647,7 +1645,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-036",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 36,
@@ -1659,7 +1657,7 @@
     },
     {
       "lot_number": "JAM-SL-20260512-037",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2026,
       "checkin_date": "2026-05-12",
       "tote_number": 37,
@@ -1671,7 +1669,7 @@
     },
     {
       "lot_number": "JAM-SL-20250507-001-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-07",
       "tote_number": 157,
@@ -1683,7 +1681,7 @@
     },
     {
       "lot_number": "JAM-SL-20250507-002-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-07",
       "tote_number": 158,
@@ -1695,7 +1693,7 @@
     },
     {
       "lot_number": "JAM-SL-20250507-003-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-07",
       "tote_number": 159,
@@ -1707,7 +1705,7 @@
     },
     {
       "lot_number": "JAM-SL-20250507-006-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-07",
       "tote_number": 162,
@@ -1719,7 +1717,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-001-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 167,
@@ -1731,7 +1729,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-002-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 168,
@@ -1743,7 +1741,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-003-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 169,
@@ -1755,7 +1753,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-004-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 170,
@@ -1767,7 +1765,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-005-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 171,
@@ -1779,7 +1777,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-006-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 172,
@@ -1791,7 +1789,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-007-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 173,
@@ -1803,7 +1801,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-008-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 174,
@@ -1815,7 +1813,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-009-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 175,
@@ -1827,7 +1825,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-010-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 176,
@@ -1839,7 +1837,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-011-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 177,
@@ -1851,7 +1849,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-012-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 178,
@@ -1863,7 +1861,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-013-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 179,
@@ -1875,7 +1873,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-016-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 182,
@@ -1887,7 +1885,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-019-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 185,
@@ -1899,7 +1897,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-021-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 187,
@@ -1911,7 +1909,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-022-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 188,
@@ -1923,7 +1921,7 @@
     },
     {
       "lot_number": "JAM-SL-20250509-023-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-09",
       "tote_number": 189,
@@ -1935,7 +1933,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-001-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 190,
@@ -1947,7 +1945,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-004-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 193,
@@ -1959,7 +1957,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-005-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 194,
@@ -1971,7 +1969,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-006-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 195,
@@ -1983,7 +1981,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-009-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 198,
@@ -1995,7 +1993,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-010-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 199,
@@ -2007,7 +2005,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-011-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 200,
@@ -2019,7 +2017,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-012-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 201,
@@ -2031,7 +2029,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-013-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 202,
@@ -2043,7 +2041,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-020-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 209,
@@ -2055,7 +2053,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-021-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 210,
@@ -2067,7 +2065,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-022-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 211,
@@ -2079,7 +2077,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-023-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 212,
@@ -2091,7 +2089,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-024-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 213,
@@ -2103,7 +2101,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-025-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 214,
@@ -2115,7 +2113,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-026-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 215,
@@ -2127,7 +2125,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-027-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 216,
@@ -2139,7 +2137,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-028-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 217,
@@ -2151,7 +2149,7 @@
     },
     {
       "lot_number": "JAM-SL-20250512-029-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-12",
       "tote_number": 218,
@@ -2163,7 +2161,7 @@
     },
     {
       "lot_number": "DIP-SL-20250526-031-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-26",
       "tote_number": 249,
@@ -2175,7 +2173,7 @@
     },
     {
       "lot_number": "DIP-SL-20250526-044-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-26",
       "tote_number": 262,
@@ -2187,7 +2185,7 @@
     },
     {
       "lot_number": "DIP-SL-20250526-048-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-26",
       "tote_number": 266,
@@ -2199,7 +2197,7 @@
     },
     {
       "lot_number": "DIP-SL-20250526-049-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-26",
       "tote_number": 267,
@@ -2211,7 +2209,7 @@
     },
     {
       "lot_number": "DIP-SL-20250526-050-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-26",
       "tote_number": 268,
@@ -2223,7 +2221,7 @@
     },
     {
       "lot_number": "DIP-SL-20250526-061-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-26",
       "tote_number": 279,
@@ -2235,7 +2233,7 @@
     },
     {
       "lot_number": "DIP-SL-20250526-062-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-26",
       "tote_number": 280,
@@ -2247,7 +2245,7 @@
     },
     {
       "lot_number": "DIP-SL-20250526-063-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-26",
       "tote_number": 281,
@@ -2259,7 +2257,7 @@
     },
     {
       "lot_number": "DIP-SL-20250526-064-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-26",
       "tote_number": 282,
@@ -2271,7 +2269,7 @@
     },
     {
       "lot_number": "DIP-SL-20250526-065-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-26",
       "tote_number": 283,
@@ -2283,7 +2281,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-001-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 284,
@@ -2295,7 +2293,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-002-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 285,
@@ -2307,7 +2305,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-003-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 286,
@@ -2319,7 +2317,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-004-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 287,
@@ -2331,7 +2329,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-005-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 288,
@@ -2343,7 +2341,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-006-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 289,
@@ -2355,7 +2353,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-007-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 290,
@@ -2367,7 +2365,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-008-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 291,
@@ -2379,7 +2377,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-011-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 294,
@@ -2391,7 +2389,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-012-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 295,
@@ -2403,7 +2401,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-013-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 296,
@@ -2415,7 +2413,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-014-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 297,
@@ -2427,7 +2425,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-016-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 299,
@@ -2439,7 +2437,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-018-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 301,
@@ -2451,7 +2449,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-021-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 304,
@@ -2463,7 +2461,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-022-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 305,
@@ -2475,7 +2473,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-023-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 306,
@@ -2487,7 +2485,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-025-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 308,
@@ -2499,7 +2497,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-029-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 312,
@@ -2511,7 +2509,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-046-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 329,
@@ -2523,7 +2521,7 @@
     },
     {
       "lot_number": "DIP-SL-20250531-047-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-05-31",
       "tote_number": 330,
@@ -2535,7 +2533,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-001-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 351,
@@ -2547,7 +2545,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-002-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 352,
@@ -2559,7 +2557,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-003-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 353,
@@ -2571,7 +2569,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-004-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 354,
@@ -2583,7 +2581,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-005-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 355,
@@ -2595,7 +2593,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-006-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 356,
@@ -2607,7 +2605,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-007-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 357,
@@ -2619,7 +2617,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-008-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 358,
@@ -2631,7 +2629,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-009-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 359,
@@ -2643,7 +2641,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-010-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 360,
@@ -2655,7 +2653,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-011-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 361,
@@ -2667,7 +2665,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-012-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 362,
@@ -2679,7 +2677,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-014-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 364,
@@ -2691,7 +2689,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-015-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 365,
@@ -2703,7 +2701,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-016-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 366,
@@ -2715,7 +2713,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-017-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 367,
@@ -2727,7 +2725,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-018-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 368,
@@ -2739,7 +2737,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-019-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 369,
@@ -2751,7 +2749,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-020-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 370,
@@ -2763,7 +2761,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-021-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 371,
@@ -2775,7 +2773,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-022-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 372,
@@ -2787,7 +2785,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-023-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 373,
@@ -2799,7 +2797,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-024-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 374,
@@ -2811,7 +2809,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-025-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 375,
@@ -2823,7 +2821,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-026-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 376,
@@ -2835,7 +2833,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-027-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 377,
@@ -2847,7 +2845,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-028-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 378,
@@ -2859,7 +2857,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-029-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 379,
@@ -2871,7 +2869,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-030-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 380,
@@ -2883,7 +2881,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-031-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 381,
@@ -2895,7 +2893,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-032-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 382,
@@ -2907,7 +2905,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-033-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 383,
@@ -2919,7 +2917,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-034-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 384,
@@ -2931,7 +2929,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-035-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 385,
@@ -2943,7 +2941,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-036-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 386,
@@ -2955,7 +2953,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-037-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 387,
@@ -2967,7 +2965,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-038-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 388,
@@ -2979,7 +2977,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-039-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 389,
@@ -2991,7 +2989,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-040-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 390,
@@ -3003,7 +3001,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-041-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 391,
@@ -3015,7 +3013,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-042-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 392,
@@ -3027,7 +3025,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-043-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 393,
@@ -3039,7 +3037,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-044-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 394,
@@ -3051,7 +3049,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-045-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 395,
@@ -3063,7 +3061,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-046-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 396,
@@ -3075,7 +3073,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-047-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 397,
@@ -3087,7 +3085,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-048-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 398,
@@ -3099,7 +3097,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-049-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 399,
@@ -3111,7 +3109,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-050-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 400,
@@ -3123,7 +3121,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-051-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 401,
@@ -3135,7 +3133,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-052-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 402,
@@ -3147,7 +3145,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-053-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 403,
@@ -3159,7 +3157,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-054-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 404,
@@ -3171,7 +3169,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-055-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 405,
@@ -3183,7 +3181,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-056-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 406,
@@ -3195,7 +3193,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-058-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 408,
@@ -3207,7 +3205,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-059-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 409,
@@ -3219,7 +3217,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-060-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 410,
@@ -3231,7 +3229,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-061-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 411,
@@ -3243,7 +3241,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-062-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 412,
@@ -3255,7 +3253,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-063-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 413,
@@ -3267,7 +3265,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-064-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 414,
@@ -3279,7 +3277,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-065-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 415,
@@ -3291,7 +3289,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-066-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 416,
@@ -3303,7 +3301,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-067-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 417,
@@ -3315,7 +3313,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-068-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 418,
@@ -3327,7 +3325,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-069-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 419,
@@ -3339,7 +3337,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-070-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 420,
@@ -3351,7 +3349,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-071-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 421,
@@ -3363,7 +3361,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-072-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 422,
@@ -3375,7 +3373,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-073-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 423,
@@ -3387,7 +3385,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-074-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 424,
@@ -3399,7 +3397,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-075-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 425,
@@ -3411,7 +3409,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-076-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 426,
@@ -3423,7 +3421,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-077-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 427,
@@ -3435,7 +3433,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-078-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 428,
@@ -3447,7 +3445,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-079-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 429,
@@ -3459,7 +3457,7 @@
     },
     {
       "lot_number": "COR-SL-20250608-080-O",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-08",
       "tote_number": 430,
@@ -3471,7 +3469,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-001",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 431,
@@ -3483,7 +3481,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-002",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 432,
@@ -3495,7 +3493,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-003",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 433,
@@ -3507,7 +3505,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-004",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 434,
@@ -3519,7 +3517,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-005",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 435,
@@ -3531,7 +3529,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-006",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 436,
@@ -3543,7 +3541,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-007",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 437,
@@ -3555,7 +3553,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-008",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 438,
@@ -3567,7 +3565,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-009",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 439,
@@ -3579,7 +3577,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-010",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 440,
@@ -3591,7 +3589,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-011",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 441,
@@ -3603,7 +3601,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-013",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 443,
@@ -3615,7 +3613,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-014",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 444,
@@ -3627,7 +3625,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-015",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 445,
@@ -3639,7 +3637,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-016",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 446,
@@ -3651,7 +3649,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-017",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 447,
@@ -3663,7 +3661,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-018",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 448,
@@ -3675,7 +3673,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-020",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 450,
@@ -3687,7 +3685,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-021",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 451,
@@ -3699,7 +3697,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-022",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 452,
@@ -3711,7 +3709,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-025",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 455,
@@ -3723,7 +3721,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-027",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 457,
@@ -3735,7 +3733,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-030",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 460,
@@ -3747,7 +3745,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-031",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 461,
@@ -3759,7 +3757,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-032",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 462,
@@ -3771,7 +3769,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-033",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 463,
@@ -3783,7 +3781,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-035",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 465,
@@ -3795,7 +3793,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-036",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 466,
@@ -3807,7 +3805,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-037",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 467,
@@ -3819,7 +3817,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-041",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 471,
@@ -3831,7 +3829,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-043",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 473,
@@ -3843,7 +3841,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-044",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 474,
@@ -3855,7 +3853,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-045",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 475,
@@ -3867,7 +3865,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-048",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 478,
@@ -3879,7 +3877,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-049",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 479,
@@ -3891,7 +3889,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-050",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 480,
@@ -3903,7 +3901,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-051",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 481,
@@ -3915,7 +3913,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-052",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 482,
@@ -3927,7 +3925,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-054",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 484,
@@ -3939,7 +3937,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-055",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 485,
@@ -3951,7 +3949,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-058",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 488,
@@ -3963,7 +3961,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-059",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 489,
@@ -3975,7 +3973,7 @@
     },
     {
       "lot_number": "COR-SL-20250611-060",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-11",
       "tote_number": 490,
@@ -3987,7 +3985,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-001",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 491,
@@ -3999,7 +3997,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-003",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 493,
@@ -4011,7 +4009,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-004",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 494,
@@ -4023,7 +4021,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-005",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 495,
@@ -4035,7 +4033,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-006",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 496,
@@ -4047,7 +4045,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-007",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 497,
@@ -4059,7 +4057,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-008",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 498,
@@ -4071,7 +4069,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-010",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 500,
@@ -4083,7 +4081,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-012",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 502,
@@ -4095,7 +4093,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-013",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 503,
@@ -4107,7 +4105,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-014",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 504,
@@ -4119,7 +4117,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-015",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 505,
@@ -4131,7 +4129,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-016",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 506,
@@ -4143,7 +4141,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-017",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 507,
@@ -4155,7 +4153,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-024",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 514,
@@ -4167,7 +4165,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-030",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 520,
@@ -4179,7 +4177,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-032",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 522,
@@ -4191,7 +4189,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-035",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 525,
@@ -4203,7 +4201,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-036",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 526,
@@ -4215,7 +4213,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-037",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 527,
@@ -4227,7 +4225,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-038",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 528,
@@ -4239,7 +4237,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-039",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 529,
@@ -4251,7 +4249,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-041",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 531,
@@ -4263,7 +4261,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-042",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 532,
@@ -4275,7 +4273,7 @@
     },
     {
       "lot_number": "COR-SL-20250613-043",
-      "location": "Glenwood Warehouse",
+      "location": "Port Alberni",
       "harvest_year": 2025,
       "checkin_date": "2025-06-13",
       "tote_number": 533,

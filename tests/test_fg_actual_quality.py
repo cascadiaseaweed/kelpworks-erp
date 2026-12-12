@@ -20,7 +20,7 @@ def finalized(admin, tds=1.9, ph=3.72):
     totes = harvest_totes(admin, 1)
     rid, _ = finalize_run(admin, totes, finalize=False)
     admin.put("/api/production/%d/stages/packaging" % rid, {"tdsPct": tds, "qcPh": ph}).raise_for_status()
-    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     f = admin.post("/api/production/drafts/%d/finalize" % rid, body)
     assert f.ok, f.text
     return rid
@@ -53,5 +53,5 @@ def test_tds_and_ph_cannot_be_typed_on_the_lot_by_anyone(srv, admin):
     for body in ({"tds": 2.5, "reason": "correction"}, {"ph": 4.0, "reason": "correction"}):
         r = pm.put("/api/fg/%d" % lot["id"], body)
         assert r.status == 400 and "amend the run" in r.text
-    assert pm.put("/api/fg/%d" % lot["id"], {"tds": lot["tds"], "ph": lot["ph"], "location": "Cold"}).status == 200      # sending the current values is not a change
+    assert pm.put("/api/fg/%d" % lot["id"], {"tds": lot["tds"], "ph": lot["ph"], "location": lot["location"]}).status == 200      # sending the current values is not a change
     assert [x["tds"] for x in lots(admin, rid)] == [1.9] * len(lots(admin, rid))
