@@ -164,8 +164,8 @@ def snapshot(path):
         removable = kw107_removable(conn, tables)
         # a setting a migration drops ON PURPOSE (KW-104: the recovered-liquid estimate flag, no longer used by anything)
         removable["settings"] = conn.execute("SELECT COUNT(*) FROM settings WHERE key IN ('separation_liquid_variance_flag_pct')").fetchone()[0] if "settings" in tables else 0
-        # KW-108 (decision N. Wrana 2026-12-10): QAQC Hold leaves the location list (hold is a tote status, not a place)
-        removable["locations"] = conn.execute("SELECT COUNT(*) FROM locations WHERE LOWER(TRIM(name))='qaqc hold'").fetchone()[0] if "locations" in tables else 0
+        # KW-108 (decisions N. Wrana 2026-12-10, 2026-12-12): QAQC Hold (hold is a tote status, not a place) and Glenwood Warehouse (moved to Port Alberni) leave the location list
+        removable["locations"] = conn.execute("SELECT COUNT(*) FROM locations WHERE LOWER(TRIM(name)) = 'qaqc hold' OR LOWER(TRIM(name)) LIKE 'glenwood warehouse%'").fetchone()[0] if "locations" in tables else 0
         return {"tables": tables, "counts": counts, "keys": keys, "fk": fk, "removable": removable, "integrity": conn.execute("PRAGMA integrity_check").fetchone()[0]}
     finally:
         conn.close()
@@ -202,6 +202,6 @@ def check_upgrade(commit, workdir):
             allowed = before["removable"].get(t, 0)
             assert after["counts"][t] >= before["counts"][t] - allowed, "%s lost rows: %d -> %d" % (t, before["counts"][t], after["counts"][t])
     for t, vals in before["keys"].items():
-        missing = vals - after["keys"].get(t, set()) - ({"QAQC Hold"} if t == "locations" else set())     # KW-108: removed on purpose
+        missing = vals - after["keys"].get(t, set()) - ({"QAQC Hold", "Glenwood Warehouse"} if t == "locations" else set())     # KW-108: removed on purpose
         assert not missing, "%s lost %s" % (t, sorted(missing)[:5])
     assert after["fk"] <= before["fk"], "the migration left foreign-key violations (%d -> %d)" % (before["fk"], after["fk"])

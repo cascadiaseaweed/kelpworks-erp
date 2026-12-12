@@ -29,7 +29,7 @@ def unweighted(srv, admin, n=1, value=None):
 
 
 def new_draft(client, **extra):
-    body = dict({"sku": "KELPIVEX", "toteIds": [], "feedstockDetails": {}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}, **extra)
+    body = dict({"sku": "KELPIVEX", "toteIds": [], "feedstockDetails": {}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}, **extra)
     r = client.post("/api/production/drafts", body)
     assert r.status == 200, r.text
     return r.json["run"]["id"]
@@ -59,7 +59,7 @@ def finalize_with(client, totes, values=None):
         if values and values[i] is not None:
             d["avgHarvestWeightKg"] = values[i]
         details[str(t)] = d
-    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": details, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": details, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     rid = client.post("/api/production/drafts", body).json["run"]["id"]
     for stage, payload in stage_payloads().items():
         client.put("/api/production/%d/stages/%s" % (rid, stage), payload)
@@ -82,7 +82,7 @@ def test_a_tote_with_no_average_harvest_weight_cannot_be_added_to_a_run_by_any_p
     rid = new_draft(admin)
     r = lock_in(admin, rid, t)                                                                                     # the card's own Save
     assert r.status == 400 and r.json["code"] == "harvest_weight_missing" and lot in r.json["error"], r.text
-    body = {"sku": "KELPIVEX", "toteIds": [t], "feedstockDetails": {str(t): feedstock_detail()}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": [t], "feedstockDetails": {str(t): feedstock_detail()}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     r = admin.put("/api/production/drafts/%d" % rid, body)                                                           # Save & close
     assert r.status == 400 and r.json["code"] == "harvest_weight_missing"
     r = admin.post("/api/production/drafts/%d/finalize" % rid, body)                                                 # Finalize
@@ -107,7 +107,7 @@ def test_a_tote_already_locked_to_the_draft_before_the_rule_keeps_working(srv, a
     assert lock_in(admin, rid, t).status == 200
     sql(srv, "UPDATE tote_lots SET avg_weight_kg=NULL WHERE id=?", (t,))                                              # as if the draft pre-dates the rule
     assert lock_in(admin, rid, t).status == 200
-    body = {"sku": "KELPIVEX", "toteIds": [t], "feedstockDetails": {str(t): feedstock_detail()}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": [t], "feedstockDetails": {str(t): feedstock_detail()}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     assert admin.put("/api/production/drafts/%d" % rid, body).status == 200
 
 
@@ -165,7 +165,7 @@ def test_the_runs_input_kg_is_the_sum_of_its_own_values(srv, admin):
 def test_a_rejected_tote_adds_nothing_to_the_input(srv, admin):
     a, b = harvest_totes(admin, 2)
     details = {str(a): feedstock_detail(), str(b): dict(feedstock_detail(), decision="rejected", rejectionReason="off odour", avgHarvestWeightKg=999)}
-    body = {"sku": "KELPIVEX", "toteIds": [a, b], "feedstockDetails": details, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": [a, b], "feedstockDetails": details, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     rid = admin.post("/api/production/drafts", body).json["run"]["id"]
     for stage, payload in stage_payloads().items():
         admin.put("/api/production/%d/stages/%s" % (rid, stage), payload)

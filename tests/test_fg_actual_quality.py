@@ -20,7 +20,7 @@ def finalized(admin, tds=1.9, ph=3.72):
     totes = harvest_totes(admin, 1)
     rid, _ = finalize_run(admin, totes, finalize=False)
     admin.put("/api/production/%d/stages/packaging" % rid, {"tdsPct": tds, "qcPh": ph}).raise_for_status()
-    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     f = admin.post("/api/production/drafts/%d/finalize" % rid, body)
     assert f.ok, f.text
     return rid

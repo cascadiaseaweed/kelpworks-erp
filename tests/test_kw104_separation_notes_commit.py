@@ -30,7 +30,7 @@ def admin(srv):
 
 
 def new_draft(admin):
-    r = admin.post("/api/production/drafts", {"sku": "KELPIVEX", "toteIds": [], "feedstockDetails": {}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"})
+    r = admin.post("/api/production/drafts", {"sku": "KELPIVEX", "toteIds": [], "feedstockDetails": {}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"})
     r.raise_for_status()
     return r.json["run"]["id"]
 

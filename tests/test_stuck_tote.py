@@ -26,7 +26,7 @@ def reject(admin, rid, tote):
 
 
 def finalize_body(totes, details):
-    return {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": details, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    return {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": details, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
 
 
 def test_a_rejected_tote_goes_to_hold_and_the_run_finalizes_without_it(srv, people):

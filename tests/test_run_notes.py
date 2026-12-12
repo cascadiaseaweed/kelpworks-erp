@@ -97,7 +97,7 @@ def test_notes_are_part_of_the_signed_log_only_when_there_are_any(srv, admin):
     nid = admin.post("/api/production/%d/notes" % rid, {"section": "packaging", "body": "label jam"}).json["id"]
     admin.post("/api/production/%d/notes/%d/images" % (rid, nid), {"filename": "jam.png", "dataB64": PNG}).raise_for_status()
     totes = [t for t in admin.get("/api/production/drafts").json["drafts"] if t["id"] == rid][0]["toteIds"]
-    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     assert admin.post("/api/production/drafts/%d/finalize" % rid, body).ok
     run = [r for r in admin.get("/api/production").json["runs"] if r["id"] == rid][0]
     assert [n["body"] for n in run["logNotes"]] == ["label jam"] and "images" not in run["logNotes"][0] and run["logNoteImages"][str(nid)][0]["filename"] == "jam.png"
@@ -122,7 +122,7 @@ def test_the_production_summary_lists_the_notes(srv, admin):
     rid = draft(admin)
     admin.post("/api/production/%d/notes" % rid, {"section": "extraction", "body": "Pump seal replaced at 11:20"}).raise_for_status()
     totes = [t for t in admin.get("/api/production/drafts").json["drafts"] if t["id"] == rid][0]["toteIds"]
-    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     assert admin.post("/api/production/drafts/%d/finalize" % rid, body).ok
     pdf = admin.get("/api/production/%d/summary.pdf" % rid)
     assert pdf.status == 200

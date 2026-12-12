@@ -24,7 +24,7 @@ def admin(srv):
 
 
 def new_draft(admin, **extra):
-    body = dict({"sku": "KELPIVEX", "toteIds": [], "feedstockDetails": {}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}, **extra)
+    body = dict({"sku": "KELPIVEX", "toteIds": [], "feedstockDetails": {}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}, **extra)
     r = admin.post("/api/production/drafts", body)
     assert r.status == 200, r.text
     return r.json["run"]["id"]
@@ -85,7 +85,7 @@ def test_a_decision_still_being_made_never_rejects_or_moves_the_tote(srv, admin)
     assert draft(admin, rid)["feedstockDetails"][str(b)]["decision"] == "rejected"                               # but what was typed is remembered
     # the explicit save keeps doing what it always did: the rejected tote is pulled out and put on hold (KW-108: where it is)
     where = sql(srv, "SELECT location FROM tote_lots WHERE id=?", (b,))[0][0]
-    r = admin.put("/api/production/drafts/%d" % rid, {"sku": "KELPIVEX", "toteIds": [a, b], "feedstockDetails": typed, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"})
+    r = admin.put("/api/production/drafts/%d" % rid, {"sku": "KELPIVEX", "toteIds": [a, b], "feedstockDetails": typed, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"})
     assert r.status == 200 and r.json["rejectedToteIds"] == [b], r.text
     assert sql(srv, "SELECT status, location FROM tote_lots WHERE id=?", (b,)) == [("hold", where)]
     assert sql(srv, "SELECT status, run_id FROM tote_lots WHERE id=?", (a,)) == [("wip", rid)]
@@ -94,17 +94,17 @@ def test_a_decision_still_being_made_never_rejects_or_moves_the_tote(srv, admin)
 
 def test_the_run_header_is_remembered_and_a_blank_date_is_not_replaced_by_today(srv, admin):
     rid = new_draft(admin, notes="first")
-    r = autosave(admin, rid, location="Cold", operators="NW", notes="second", runDate="2026-05-06", sku="KELPIVEX", toteIds=[], feedstockDetails={})
+    r = autosave(admin, rid, location="Port Edward Facility", operators="NW", notes="second", runDate="2026-05-06", sku="KELPIVEX", toteIds=[], feedstockDetails={})
     assert r.status == 200, r.text
     run = draft(admin, rid)
-    assert (run["runDate"], run["notes"], run["location"], run["operators"], run["sku"]) == ("2026-05-06", "second", "Cold", "NW", "KELPIVEX")
+    assert (run["runDate"], run["notes"], run["location"], run["operators"], run["sku"]) == ("2026-05-06", "second", "Port Edward Facility", "NW", "KELPIVEX")
     target = run.get("targetTds")
     r = autosave(admin, rid, runDate="", toteIds=[], feedstockDetails={})                                        # the date field was cleared in the browser
     assert r.status == 200 and draft(admin, rid)["runDate"] == "2026-05-06"
     r = autosave(admin, rid, notes="third")                                                                      # a part left out keeps its stored value
     assert r.status == 200
     run = draft(admin, rid)
-    assert run["notes"] == "third" and run["location"] == "Cold" and run["operators"] == "NW" and run["targetTds"] == target
+    assert run["notes"] == "third" and run["location"] == "Port Edward Facility" and run["operators"] == "NW" and run["targetTds"] == target
     assert autosave(admin, rid, runDate="06/05/2026").status == 400
 
 

@@ -3746,14 +3746,18 @@ const REF_OPERATORS = [
   { last: 'Ismael', first: 'Imronn', initials: 'II' },
   { last: 'Clark', first: 'Jared', initials: 'JC' },
 ];
-// Facilities a production run can be logged at. Only one today (Port Edward),
-// kept as its own list — separate from the general warehouse/tote `locations`
-// reference data — so more facilities can be added here later without
-// touching storage-location pickers elsewhere in the app.
-const PRODUCTION_LOCATIONS = ['Port Edward Facility'];
+// A production run's location (KW-108): the ACTIVE locations of the admin list (Admin > Locations), the processing site first and preselected.
+// Every finished-goods lot of the run takes this location, and the server refuses any other text (`run_location`), so one place has one spelling.
+// An older run whose stored text is not on the list keeps it as its own option (marked), so saving that run under an amendment changes nothing.
 function productionLocationSelect(id, currentValue) {
-  const sel = selectFrom('', PRODUCTION_LOCATIONS.map(l => [l, l]), null, id);
-  sel.value = PRODUCTION_LOCATIONS.includes(currentValue) ? currentValue : PRODUCTION_LOCATIONS[0];
+  const site = (State.ref && State.ref.processingLocation) || '';
+  const names = (State.ref && State.ref.stockLocations || []).filter(l => l.active).map(l => l.name);
+  const ordered = (site && names.includes(site) ? [site] : []).concat(names.filter(n => n !== site));
+  const opts = ordered.map(n => [n, n + (n === site ? ' (processing site)' : '')]);
+  const cur = (currentValue || '').trim();
+  if (cur && !ordered.includes(cur)) opts.push([cur, cur + ' (not on the location list)']);
+  const sel = selectFrom('', opts, null, id);
+  sel.value = cur || site || (ordered[0] || '');
   return sel;
 }
 // Generic multi-select checkbox dropdown (Operators, Odour, ...): a floating

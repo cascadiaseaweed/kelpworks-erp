@@ -27,7 +27,7 @@ def enable(admin, on=1):
 
 
 def start(client, lot, date, release="grandfather", deduct=False, sku="KELPIVEX", extra=None):
-    body = dict({"sku": sku, "runDate": date, "operators": "NW", "location": "Cold", "toteIds": [], "feedstockDetails": {},
+    body = dict({"sku": sku, "runDate": date, "operators": "NW", "location": "Port Edward Facility", "toteIds": [], "feedstockDetails": {},
                  "historical": {"processingLot": lot, "release": release, "deductInventory": deduct}}, **(extra or {}))
     return client.post("/api/production/drafts", body)
 
@@ -38,7 +38,7 @@ def finish(admin, lot, date, species="SL", pack=((IBC, 1),), **kw):
     r.raise_for_status()
     rid = r.json["run"]["id"]
     totes = harvest_totes(admin, species=species, date="2026-05-20")
-    body = {"sku": kw.get("sku", "KELPIVEX"), "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": date, "operators": "NW", "location": "Cold"}
+    body = {"sku": kw.get("sku", "KELPIVEX"), "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": date, "operators": "NW", "location": "Port Edward Facility"}
     admin.put("/api/production/drafts/%d" % rid, body).raise_for_status()
     for unit, qty in pack:
         admin.post("/api/production/%d/packaging-entries" % rid, {"containerUnit": unit, "qty": qty}).raise_for_status()
@@ -201,7 +201,7 @@ def test_a_run_sent_for_normal_release_is_pending_review_and_goes_through_the_ga
 def test_a_normal_run_still_needs_every_required_field(srv, people):
     admin = people["admin"]
     totes = harvest_totes(admin)
-    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-06-16", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-06-16", "operators": "NW", "location": "Port Edward Facility"}
     rid = admin.post("/api/production/drafts", body).json["run"]["id"]
     admin.post("/api/production/%d/packaging-entries" % rid, {"containerUnit": IBC, "qty": 1})
     r = admin.post("/api/production/drafts/%d/finalize" % rid, body)

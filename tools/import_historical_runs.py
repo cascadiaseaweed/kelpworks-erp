@@ -819,7 +819,9 @@ def preflight(api, plans, expect, photos_root, out=None):
     skus = {s["code"]: s for s in ref.get("skus") or []}
     containers = {c["name"]: c for c in ref.get("containers") or []}
     aliases = ref.get("containerAliases") or {}
-    done = {r["processingLot"].upper() for r in api.get("/api/production").get("runs", [])}
+    # KW-108: a run's location must be an active location on the server's list (every finished-goods lot of the run takes it); no guessing between spellings
+    places = {l["name"].strip().lower(): l["name"] for l in ref.get("stockLocations") or [] if l.get("active")}
+    done ={r["processingLot"].upper() for r in api.get("/api/production").get("runs", [])}
     drafts = api.get("/api/production/drafts").get("drafts", [])
     ids = [r["id"] for r in api.get("/api/production").get("runs", [])] + [d["id"] for d in drafts]
     totes = {t["lot"]: t for t in api.get("/api/totes").get("totes", [])}
@@ -832,6 +834,13 @@ def preflight(api, plans, expect, photos_root, out=None):
             problems.append("%s: the product '%s' is not a product on this server." % (what, p["sku"]))
         elif p["sku"] and not skus[p["sku"]].get("active", True):
             problems.append("%s: the product '%s' is not active." % (what, p["sku"]))
+        loc = (p.get("location") or "").strip()
+        if loc and places:
+            if loc.lower() in places:
+                p["location"] = places[loc.lower()]
+            else:
+                problems.append("%s: the location '%s' is not on this server's location list (%s). Set \"location\" for this lot in the mapping file to one of them."
+                                % (what, loc, ", ".join(sorted(places.values()))))
         for pk in p["packaging"]:
             name = aliases.get(pk["containerUnit"], pk["containerUnit"])
             if name not in containers or containers[name].get("litresEach") is None:

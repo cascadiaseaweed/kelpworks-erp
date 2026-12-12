@@ -148,7 +148,7 @@ def test_a_consumed_tote_cannot_go_into_a_second_run(srv, people):
     rid1, f1 = finalize_run(admin, [tote])
     assert f1.ok, f1.text
     assert sql(srv, "SELECT status FROM tote_lots WHERE id=?", (tote,))[0][0] == "consumed"
-    body = {"sku": "KELPIVEX", "toteIds": [tote], "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": [tote], "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     r = admin.post("/api/production/drafts", body)
     assert r.status == 409, r.text
     assert sql(srv, "SELECT status FROM tote_lots WHERE id=?", (tote,))[0][0] == "consumed"
@@ -161,7 +161,7 @@ def test_a_tote_locked_to_one_draft_cannot_be_taken_by_another(srv, people):
     tote = harvest_totes(admin, 1)[0]
     rid1, _ = finalize_run(admin, [tote], finalize=False)             # the draft now holds the tote (wip)
     assert sql(srv, "SELECT status FROM tote_lots WHERE id=?", (tote,))[0][0] == "wip"
-    body = {"sku": "KELPIVEX", "toteIds": [tote], "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": [tote], "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     r = admin.post("/api/production/drafts", body)
     assert r.status == 409, r.text
     assert sql(srv, "SELECT run_id FROM tote_lots WHERE id=?", (tote,))[0][0] == rid1

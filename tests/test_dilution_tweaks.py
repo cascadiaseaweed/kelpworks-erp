@@ -24,7 +24,7 @@ def admin(srv):
 
 def new_draft(admin):
     totes = harvest_totes(admin, 1)
-    body = {"sku": "SACC-LKE", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "SACC-LKE", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     r = admin.post("/api/production/drafts", body)
     r.raise_for_status()
     return r.json["run"]["id"]

@@ -2579,6 +2579,7 @@ def init_db():
             ensure_suppliers(conn)
             ensure_stock_locations(conn)
             ensure_hold_not_a_location(conn)
+            ensure_glenwood_retired(conn)
             ensure_sds_supplier_links(conn)
             ensure_grade_rules(conn)
             ensure_loss_causes(conn)
@@ -6167,6 +6168,23 @@ def home_location(conn, item):
     return processing_location(conn)
 
 
+def run_location(conn, raw, current=None):
+    """KW-108: a production run's location (Initiation), which every finished-goods lot of the run takes at finalize. It must be an ACTIVE location on the
+    list, stored spelled as the list spells it (case does not matter), so a second spelling of one place ("Port Edward" next to "Port Edward Facility") can
+    never get in; blank = the processing site. The value the run already holds is kept as it is (an older run whose text is not on the list still saves)."""
+    name = (str(raw or "")).strip()
+    if current is not None and name == (current or "").strip():
+        return current or None
+    if not name:
+        return processing_location(conn)
+    if is_hold_location(name):
+        raise ApiError(400, "QAQC Hold is no longer a location (hold is a tote status): choose the run's location from the list", "unknown_location")
+    r = conn.execute("SELECT name FROM locations WHERE LOWER(TRIM(name))=LOWER(?) AND active=1", (name,)).fetchone()
+    if not r:
+        raise ApiError(400, "The run's location '%s' is not on the location list. Choose a location from the list (an administrator adds one in Admin > Locations)." % name, "unknown_location")
+    return r["name"]
+
+
 def item_stock(conn, cid):
     """KW-108: [{location, onHand}] for one item, rows that are not zero (or the only row), by location name."""
     rows = conn.execute("SELECT location, on_hand FROM consumable_stock WHERE consumable_id=? ORDER BY location", (cid,)).fetchall()
@@ -6260,6 +6278,49 @@ def ensure_hold_not_a_location(conn):
         if moved:
             logger.info("KW-108: %d tote(s) / lot(s) moved off QAQC Hold", len(moved))
     run_once(conn, "qaqc_hold_not_a_location_kw108", apply)
+
+
+GLENWOOD_LOCATION, GLENWOOD_TO = "Glenwood Warehouse", "Port Alberni"
+
+
+def ensure_glenwood_retired(conn):
+    """KW-108 (decision N. Wrana 2026-12-12), once: Glenwood Warehouse leaves the location list. Everything that is AT Glenwood now goes to Port Alberni
+    (created if missing): each tote and finished-goods lot with one Location line in the tote's Feedstock Stability log and one move-log row, stock balances
+    (added to Port Alberni's), an item's home location and a sample's storage location; then the location row is deleted and one configuration-log line sums
+    it up. History keeps the text it was written with (move log, ledger lines, Stability log, production runs and batches)."""
+    def apply():
+        now, moved, low = now_iso(), [], GLENWOOD_LOCATION.lower() + "%"          # also a typed variant such as "Glenwood Warehouse - Bay 2"
+        note = "Glenwood Warehouse removed from the location list (KW-108): moved to %s" % GLENWOOD_TO
+        gw = conn.execute("SELECT * FROM locations WHERE LOWER(TRIM(name)) LIKE ? AND is_processing=1", (low,)).fetchone()
+        conn.execute("INSERT OR IGNORE INTO locations (name) VALUES (?)", (GLENWOOD_TO,))
+        to = conn.execute("SELECT name FROM locations WHERE LOWER(TRIM(name))=LOWER(?)", (GLENWOOD_TO,)).fetchone()["name"]
+        conn.execute("UPDATE locations SET active=1 WHERE name=?", (to,))
+        if gw is not None and gw["is_processing"]:
+            conn.execute("UPDATE locations SET is_processing=1 WHERE name=?", (to,))           # never leave the list without a processing site
+        for t in conn.execute("SELECT * FROM tote_lots WHERE LOWER(TRIM(location)) LIKE ?", (low,)).fetchall():
+            conn.execute("UPDATE tote_lots SET location=? WHERE id=?", (to, t["id"]))
+            conn.execute("INSERT INTO tote_stability_log (tote_lot_id,user_name,field,old_value,new_value,note,created_at) VALUES (?,?,?,?,?,?,?)",
+                         (t["id"], "System", "Location", t["location"], to, note, now))
+            conn.execute("INSERT INTO location_moves (entity_type,entity_id,lot,from_location,to_location,qty,moved_date,note,created_at) VALUES ('tote',?,?,?,?,NULL,?,?,?)",
+                         (t["id"], t["lot_number"], t["location"], to, now[:10], note, now))
+            moved.append(t["lot_number"])
+        for f in conn.execute("SELECT * FROM fg_lots WHERE LOWER(TRIM(location)) LIKE ?", (low,)).fetchall():
+            conn.execute("UPDATE fg_lots SET location=? WHERE id=?", (to, f["id"]))
+            conn.execute("INSERT INTO location_moves (entity_type,entity_id,lot,from_location,to_location,qty,moved_date,note,created_at) VALUES ('fg',?,?,?,?,?,?,?,?)",
+                         (f["id"], f["fg_lot_number"], f["location"], to, f["qty"], now[:10], note, now))
+            moved.append(f["fg_lot_number"])
+        for s in conn.execute("SELECT * FROM consumable_stock WHERE LOWER(TRIM(location)) LIKE ?", (low,)).fetchall():
+            conn.execute("INSERT INTO consumable_stock (consumable_id, location, on_hand) VALUES (?,?,?) ON CONFLICT(consumable_id, location) DO UPDATE SET on_hand=on_hand+excluded.on_hand",
+                         (s["consumable_id"], to, s["on_hand"]))
+            conn.execute("DELETE FROM consumable_stock WHERE consumable_id=? AND location=?", (s["consumable_id"], s["location"]))
+        items = conn.execute("UPDATE consumables SET location=? WHERE LOWER(TRIM(location)) LIKE ?", (to, low)).rowcount
+        samples = conn.execute("UPDATE samples SET location=? WHERE LOWER(TRIM(location)) LIKE ?", (to, low)).rowcount
+        conn.execute("DELETE FROM locations WHERE LOWER(TRIM(name)) LIKE ?", (low,))
+        conn.execute("INSERT INTO config_log (area,key,field,old_value,new_value,changed_by,changed_at) VALUES ('location','kw108_glenwood','Glenwood Warehouse removed from the location list',?,?,?,?)",
+                     (GLENWOOD_LOCATION, "%d tote(s) / lot(s), %d item(s), %d sample(s) moved to %s%s" % (len(moved), items, samples, to, ("; " + ", ".join(moved[:80])) if moved else ""), "System", now))
+        if moved or items or samples:
+            logger.info("KW-108: %d tote(s) / lot(s) moved from Glenwood Warehouse to %s", len(moved), to)
+    run_once(conn, "glenwood_to_port_alberni_kw108", apply)
 
 
 def ensure_suppliers(conn):
@@ -17796,6 +17857,8 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             old = run[col]
             new = numn(d[key]) if kind == "num" else ((d[key] or "").strip() or None)
+            if col == "location":
+                new = run_location(conn, new, run["location"])                   # KW-108: one spelling per place (the list's)
             if col == "run_date" and not new:
                 continue  # never blank out the run date
             if kind == "num":
@@ -17888,7 +17951,7 @@ class Handler(BaseHTTPRequestHandler):
         target_tds = sku_row["tds_target"]  # fixed product spec, not user-entered
         citric = num(d.get("citricKg"))
         sorbate = num(d.get("sorbateKg"))
-        location = (d.get("location") or "").strip() or None
+        location = run_location(conn, d.get("location"), existing["location"] if existing else None)   # KW-108: each FG lot takes it, so one spelling per place
         run_date = (d.get("runDate") or today_iso()).strip()
         notes = d.get("notes")
         operators = (d.get("operators") or "").strip() or None
@@ -18136,7 +18199,8 @@ class Handler(BaseHTTPRequestHandler):
         species, target_tds = self._sku_species_target(conn, sku)
         citric = num(d.get("citricKg"))
         sorbate = num(d.get("sorbateKg"))
-        location = (d.get("location") or "").strip() or None
+        prev = conn.execute("SELECT location FROM production_runs WHERE id=?", (rid,)).fetchone() if rid is not None else None
+        location = run_location(conn, d.get("location"), prev["location"] if prev else None)      # KW-108: on the location list, blank = the processing site
         run_date = (d.get("runDate") or today_iso()).strip()
         notes = d.get("notes")
         operators = (d.get("operators") or "").strip() or None
@@ -18251,10 +18315,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, "A historical run cannot be dated in the future")
             sets.append("run_date=?")
             vals.append(run_date)
-        for key, col in (("location", "location"), ("operators", "operators")):
-            if key in d:
-                sets.append(col + "=?")
-                vals.append((d.get(key) or "").strip() or None)
+        if "location" in d:
+            sets.append("location=?")
+            vals.append(run_location(conn, d.get("location"), run["location"]))      # KW-108: on the location list (the run's lots take it)
+        if "operators" in d:
+            sets.append("operators=?")
+            vals.append((d.get("operators") or "").strip() or None)
         if "notes" in d:
             sets.append("notes=?")
             vals.append(d.get("notes"))

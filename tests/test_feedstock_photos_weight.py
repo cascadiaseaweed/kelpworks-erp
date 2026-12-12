@@ -42,7 +42,7 @@ def tote_photo(client, tote, slot, data, name):
 
 
 def new_draft(client):
-    r = client.post("/api/production/drafts", {"sku": "KELPIVEX", "toteIds": [], "feedstockDetails": {}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"})
+    r = client.post("/api/production/drafts", {"sku": "KELPIVEX", "toteIds": [], "feedstockDetails": {}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"})
     assert r.status == 200, r.text
     return r.json["run"]["id"]
 
@@ -247,7 +247,7 @@ def test_save_and_close_copies_them_too_and_the_draft_keeps_the_runs_ids_not_the
     t, = harvest_totes(admin, 1)
     s = tote_photo(admin, t, "surface", IMG_A, "surf.png")
     rid = new_draft(admin)
-    body = {"sku": "KELPIVEX", "toteIds": [t], "feedstockDetails": {str(t): card(surfacePhotoFrom="tote:%d" % s)}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": [t], "feedstockDetails": {str(t): card(surfacePhotoFrom="tote:%d" % s)}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     r = admin.put("/api/production/drafts/%d" % rid, body)
     assert r.status == 200, r.text
     ids = r.json["photoIds"][str(t)]
@@ -287,7 +287,7 @@ def test_a_later_change_to_the_totes_picture_does_not_change_a_finished_run(srv,
     s = tote_photo(admin, t, "surface", IMG_A, "surf.png")
     g = tote_photo(admin, t, "striation", IMG_B, "stri.png")
     details = {str(t): card(surfacePhotoFrom="tote:%d" % s, striationPhotoFrom="tote:%d" % g)}
-    body = {"sku": "KELPIVEX", "toteIds": [t], "feedstockDetails": details, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": [t], "feedstockDetails": details, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     rid = admin.post("/api/production/drafts", body).json["run"]["id"]
     for stage, payload in stage_payloads().items():
         admin.put("/api/production/%d/stages/%s" % (rid, stage), payload)

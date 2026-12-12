@@ -11,7 +11,7 @@ Facility to start) and emptied IBCs return there; the location list is kept by a
 """
 import pytest
 
-from factories import finished_run, harvest_totes, sql
+from factories import finalize_run, finished_run, harvest_totes, lots_of, sql
 from harness import Server
 
 PE, PA = "Port Edward Facility", "Port Alberni"
@@ -264,7 +264,7 @@ def test_an_older_database_gets_its_stock_placed_once_without_changing_a_total()
         sql(s, "DELETE FROM consumable_stock")
         sql(s, "UPDATE consumable_txns SET location=NULL")
         sql(s, "UPDATE locations SET is_processing=0")
-        sql(s, "UPDATE consumables SET location='Glenwood Warehouse' WHERE name='Citric Acid'")
+        sql(s, "UPDATE consumables SET location='Port Alberni' WHERE name='Citric Acid'")
         sql(s, "DELETE FROM app_flags WHERE key='migrated_stock_by_location_kw108'")
         totals = dict(sql(s, "SELECT name, on_hand FROM consumables"))
         sql(s, "DELETE FROM config_log WHERE key='kw108_stock'")                                  # the line the new database wrote at its first start
@@ -272,7 +272,7 @@ def test_an_older_database_gets_its_stock_placed_once_without_changing_a_total()
         assert dict(sql(s, "SELECT name, on_hand FROM consumables")) == totals                     # no total moves
         assert balanced(s)
         a = s.admin_client()
-        assert {x["location"]: x["onHand"] for x in item(a, "Citric Acid")["stock"]} == {"Glenwood Warehouse": totals["Citric Acid"]}
+        assert {x["location"]: x["onHand"] for x in item(a, "Citric Acid")["stock"]} == {"Port Alberni": totals["Citric Acid"]}
         held_elsewhere = [n for n, q in totals.items() if q and n != "Citric Acid"]
         assert held_elsewhere and all(at(a, n, PE) == totals[n] for n in held_elsewhere)          # no location text: the processing site
         log = sql(s, "SELECT new_value FROM config_log WHERE area='location' AND key='kw108_stock'")
@@ -280,3 +280,59 @@ def test_an_older_database_gets_its_stock_placed_once_without_changing_a_total()
         s.restart()                                                                            # once only
         assert len(sql(s, "SELECT 1 FROM config_log WHERE key='kw108_stock'")) == 1
         assert dict(sql(s, "SELECT name, on_hand FROM consumables")) == totals
+
+
+# ---- a production run's location (its finished-goods lots take it) ----
+def test_a_run_location_must_be_on_the_list_and_its_finished_goods_take_it(srv, admin):
+    """One place, one spelling: the historical import once wrote "Port Edward" next to "Port Edward Facility" on finished-goods lots."""
+    base = {"sku": "KELPIVEX", "toteIds": [], "feedstockDetails": {}, "runDate": "2026-05-04", "operators": "NW"}
+    for bad in ("Port Edward", "QAQC Hold"):
+        r = admin.post("/api/production/drafts", dict(base, location=bad))
+        assert r.status == 400 and r.json.get("code") == "unknown_location", r.text
+    rid = admin.post("/api/production/drafts", dict(base, location="")).json["run"]["id"]
+    assert sql(srv, "SELECT location FROM production_runs WHERE id=?", (rid,)) == [(PE,)]              # blank = the processing site
+    r = admin.put("/api/production/drafts/%d/autosave" % rid, {"location": "port alberni"})
+    assert r.ok and sql(srv, "SELECT location FROM production_runs WHERE id=?", (rid,)) == [(PA,)]     # spelled as the list spells it
+    assert admin.put("/api/production/drafts/%d/autosave" % rid, {"location": "Nowhere"}).status == 400
+    # an older run whose text is not on the list keeps it when the same value is saved again, and cannot be changed to another unknown text
+    sql(srv, "UPDATE production_runs SET location='Port Edward' WHERE id=?", (rid,))
+    assert admin.put("/api/production/drafts/%d/autosave" % rid, {"location": "Port Edward"}).ok
+    assert admin.put("/api/production/drafts/%d" % rid, dict(base, location="Port Edward")).ok
+    assert admin.put("/api/production/drafts/%d" % rid, dict(base, location="Port Edwards")).status == 400
+    # finalize: every finished-goods lot of the run takes the run's location
+    totes = harvest_totes(admin, 1)
+    rid2, _ = finalize_run(admin, totes, finalize=False)
+    body = {"sku": "KELPIVEX", "toteIds": totes, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward"}
+    r = admin.post("/api/production/drafts/%d/finalize" % rid2, body)
+    assert r.status == 400 and r.json.get("code") == "unknown_location"
+    rid3 = finished_run(admin)
+    assert {r[0] for r in sql(srv, "SELECT location FROM fg_lots WHERE run_id=?", (rid3,))} == {PE}
+    assert lots_of(srv, rid3)
+
+
+def test_glenwood_warehouse_leaves_the_list_and_what_is_there_goes_to_port_alberni():
+    """Decision N. Wrana 2026-12-12: Glenwood Warehouse is removed everywhere; its records move to Port Alberni (logged), history keeps its text."""
+    with Server() as s:
+        a = s.admin_client()
+        assert "Glenwood Warehouse" not in [l["name"] for l in a.get("/api/locations").json["locations"]]      # a new database never has it (seed)
+        assert a.post("/api/locations", {"name": "Glenwood Warehouse"}).ok                                       # as an older database
+        t, bay = harvest_totes(a, 2)
+        assert a.post("/api/totes/%d/move" % t, {"toLocation": "Glenwood Warehouse"}).ok
+        sql(s, "UPDATE tote_lots SET location='Glenwood Warehouse - Bay 2' WHERE id=?", (bay,))                     # a typed variant of the same place
+        cid = item(a, "Citric Acid")["id"]
+        assert a.post("/api/consumables/%d/adjust" % cid, {"delta": 4, "reason": "x", "location": "Glenwood Warehouse"}).ok
+        sql(s, "UPDATE consumables SET location='Glenwood Warehouse' WHERE id=?", (cid,))
+        before_pa, total = at(a, "Citric Acid", PA), item(a, "Citric Acid")["onHand"]
+        sql(s, "DELETE FROM app_flags WHERE key='migrated_glenwood_to_port_alberni_kw108'")
+        s.restart()
+        a = s.admin_client()
+        assert "Glenwood Warehouse" not in [l["name"] for l in a.get("/api/locations").json["locations"]]
+        assert sql(s, "SELECT location FROM tote_lots WHERE id IN (?,?)", (t, bay)) == [(PA,), (PA,)]
+        assert sql(s, "SELECT old_value, new_value FROM tote_stability_log WHERE tote_lot_id=? AND field='Location' AND user_name='System'", (t,)) == [("Glenwood Warehouse", PA)]
+        assert sql(s, "SELECT COUNT(*) FROM location_moves WHERE entity_id=? AND from_location='Glenwood Warehouse' AND to_location=?", (t, PA)) == [(1,)]
+        assert at(a, "Citric Acid", PA) == before_pa + 4 and item(a, "Citric Acid")["onHand"] == total and balanced(s)    # no total moves
+        assert item(a, "Citric Acid")["location"] == PA
+        assert sql(s, "SELECT COUNT(*) FROM consumable_txns WHERE location='Glenwood Warehouse'") == [(1,)]             # history keeps its text
+        assert len(sql(s, "SELECT 1 FROM config_log WHERE key='kw108_glenwood'")) == 2
+        s.restart()                                                                                                   # once only
+        assert len(sql(s, "SELECT 1 FROM config_log WHERE key='kw108_glenwood'")) == 2

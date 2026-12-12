@@ -54,7 +54,7 @@ def test_the_final_qc_odour_is_optional_and_part_of_the_log_only_when_written(sr
     rid, _ = finalize_run(admin, totes, finalize=False)
     r = admin.put("/api/production/%d/stages/packaging" % rid, {"odour": "Marine", "odourIntensity": "Mild"})
     assert r.status == 200, r.text
-    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     assert admin.post("/api/production/drafts/%d/finalize" % rid, body).ok
     pk = run_of(admin, rid)["stages"]["packaging"]
     assert (pk["odour"], pk["odourIntensity"]) == ("Marine", "Mild")
@@ -74,7 +74,7 @@ def test_the_production_summary_shows_the_final_odour(srv, admin):
     totes = harvest_totes(admin, 1)
     rid, _ = finalize_run(admin, totes, finalize=False)
     admin.put("/api/production/%d/stages/packaging" % rid, {"odour": "Marine", "odourIntensity": "Mild"}).raise_for_status()
-    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Cold"}
+    body = {"sku": "KELPIVEX", "toteIds": totes, "feedstockDetails": {str(t): feedstock_detail() for t in totes}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     assert admin.post("/api/production/drafts/%d/finalize" % rid, body).ok
     pdf = admin.get("/api/production/%d/summary.pdf" % rid)
     assert pdf.status == 200
