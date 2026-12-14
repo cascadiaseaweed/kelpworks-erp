@@ -341,6 +341,10 @@ th.sortable:hover { background: var(--bg-e2ece9); }
 .field { margin-bottom: 6px; }
 /* A tidy checkbox: the box beside its label (KW-86), help text under the label. */
 .check-group { margin: 4px 0 8px; }
+/* KW-110: the headed sections of an inventory item's window (General, Product identity / Container properties, Approved suppliers, History) */
+.item-section { border-top: 1px solid var(--line); margin: 14px 0 0; padding-top: 10px; }
+.item-section:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
+.item-section > h4 { margin: 0 0 8px; color: var(--accent-text); font-size: 15px; letter-spacing: .02em; }
 .check-line { display: flex; align-items: flex-start; gap: 10px; margin: 6px 0; font-weight: normal; cursor: pointer; }
 .check-line input[type=checkbox] { width: 18px; height: 18px; flex: none; margin: 1px 0 0; padding: 0; accent-color: var(--teal); }
 .check-line > span { display: flex; flex-direction: column; gap: 1px; min-width: 0; }

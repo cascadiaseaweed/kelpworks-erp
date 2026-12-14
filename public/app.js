@@ -7897,24 +7897,33 @@ function supplierEditor(c) {
   draw(c.suppliers || []);
   return host;
 }
+// KW-110 (decisions N. Wrana 2026-12-14): an item's window in headed sections that depend on the kind of item -- General, then Product identity (reagents and CIP agents) or
+// Container properties (packaging), then Approved suppliers and History. The rules behind every field are unchanged (KW-86 identity reason, KW-89 / KW-90 administrator-only rename
+// and IBC flag, the locked Used IBC pool, the duplicate warning). The manufacturer product code is no longer shown or sent, so a code already stored stays as it is.
+const IBC_FLAG_LABEL = 'Count in a run’s “New IBCs filled”';
+const IBC_FLAG_HELP = 'Tick this for 1,000 L IBC totes: each one a production run fills is counted as a new IBC. Only an administrator changes it; every change is logged.';
+function itemSection(title, ...children) {
+  const kids = children.flat().filter(Boolean);
+  return kids.length ? el('section', { class: 'item-section' }, el('h4', {}, title), ...kids) : null;
+}
 function editC(c) {
   const locs = State.ref.locations.map(l => [l, l]);
   const litresInp = c.isContainer
-    ? el('input', { type: 'number', min: '0', step: 'any', value: c.litresEach ?? '', placeholder: 'blank if not an FG package' })
+    ? el('input', { type: 'number', min: '0', step: 'any', value: c.litresEach ?? '', placeholder: 'blank if not a finished-goods package' })
     : null;
   const isPlainReagent = !c.isContainer;
   const typeSel = isPlainReagent ? selectFrom('', [['', '— none —'], ...REAGENT_TYPES.map(t => [t, t])]) : null;
   if (typeSel) typeSel.value = c.reagentType || '';
   const organicCb = isPlainReagent ? el('input', { type: 'checkbox' }) : null;          // KW-46
   if (organicCb) organicCb.checked = !!c.organic;
-  const makerInp = el('input', { value: c.manufacturer ?? '', placeholder: 'the maker, not the seller' }), mcodeInp = el('input', { value: c.manufacturerCode ?? '' });
+  const makerInp = el('input', { value: c.manufacturer ?? '', placeholder: c.isContainer ? 'optional: the maker, not the seller' : 'the maker, not the seller' });
   const chemInp = isPlainReagent ? el('input', { value: c.chemical ?? '', placeholder: 'e.g. Potassium sorbate' }) : null;
   const gradeSel = isPlainReagent ? itemChoices(ITEM_GRADES, 'Select grade(s)…', 'Other grade(s), separated by commas', null, c.grade || '') : null;
   const formSel = isPlainReagent ? itemChoices(ITEM_FORMS, 'Select form(s)…', 'Other form or concentration', null, c.form || '') : null;
-  // KW-89: only an administrator renames an item (reagents and CIP agents for now); the Used IBC pool is locked; a reagent type has one default item, chosen by item number.
+  // KW-89: only an administrator renames an item; the Used IBC pool is locked; a reagent type has one default item, chosen by item number.
   const isAdminUser = State.user.role === 'admin';
   const canRename = isAdminUser && !c.locked;                     // KW-90: containers too
-  const ibcCb = c.isContainer ? el('input', { type: 'checkbox' }) : null;           // KW-90: "Counts as an IBC" decides the run's New IBCs filled
+  const ibcCb = c.isContainer ? el('input', { type: 'checkbox' }) : null;           // KW-90: decides the run's New IBCs filled
   if (ibcCb) { ibcCb.checked = !!c.isIbc; ibcCb.disabled = !isAdminUser || !!c.locked; }
   const nameInp = canRename ? el('input', { value: c.name }) : null, renameReason = canRename ? el('input', { placeholder: 'required when you change the name' }) : null;
   const prevNames = (c.previousNames || []).length ? el('div', { class: 'help' }, 'Previously called: ' + c.previousNames.join('; ') + '. An old name cannot be given to another item.') : null;
@@ -7926,27 +7935,29 @@ function editC(c) {
     'This item has been received (' + c.lotCount + ' lot' + (c.lotCount === 1 ? '' : 's') + '). Changing its manufacturer, chemical, grade or form rewrites what past receipts and runs refer to: if the product is different, add a NEW item instead. A change needs a reason and is logged. Filling in a blank needs none.') : null;
   const body = el('div', {},
     c.locked ? el('div', { class: 'card', style: 'margin:0 0 10px;padding:10px' }, el('b', {}, '🔒 Locked system item. '), 'The program relies on this item (emptied totes return to it), so it cannot be renamed or changed by anyone. Stock can still be counted, received and written off.') : null,
-    nameInp ? el('div', {}, field('Name', nameInp), field('Reason for renaming', renameReason), prevNames,
-      c.isContainer ? el('div', { class: 'help' }, 'Records already written keep the name they were written with; the new name is used from now on.') : null)
-      : (isAdminUser || !prevNames ? null : prevNames),
-    field('Item #', el('input', { id: 'c_itemno', value: c.itemNumber ?? '', placeholder: 'Auto-assigned (e.g. RGT-008) — leave blank' })),
-    typeSel ? field('Reagent type (items of one type are offered together in the production log)', typeSel) : null,
-    isPlainReagent ? el('div', { class: 'form-row' }, field('Chemical', chemInp), field('Manufacturer', makerInp)) : field('Manufacturer', makerInp),
-    el('div', { class: 'form-row' }, field('Manufacturer product code', mcodeInp), gradeSel ? field('Grade (one or more)', gradeSel.el) : null),
-    formSel ? field('Form or concentration (one or more)', formSel.el) : null,
-    identityHelp, identityHelp ? field('Reason for the change', reasonInp) : null,
-    organicCb || defaultCb ? el('div', { class: 'check-group' }, organicCb ? checkLine(organicCb, 'Organic grade', 'The only grade an organic product may use. Changes are logged.') : null,
-      defaultCb ? checkLine(defaultCb, 'Default ' + c.reagentType + ' item', c.isTypeDefault ? 'This is the item the production log preselects. To change it, open the item that should be the default.' : 'Preselected in the production log for ' + c.reagentType + '. The change is logged.') : null) : null,
-    el('div', { class: 'form-row' },
-      field('Reorder level', el('input', { type: 'number', id: 'c_re', value: c.reorderLevel, step: '0.1' })),
-      field('Cost per unit', el('input', { type: 'number', id: 'c_cost', value: c.costPerUnit ?? '', step: '0.01' }))),
-    field('Warehouse location', editableSelect(locs, 'c_loc')),
-    c.isContainer ? el('div', { class: 'form-row' },
-      field('Volume (L, blank if not an FG package)', litresInp),
-      el('div', { class: 'check-group' },
-        checkLine(ibcCb, 'Counts as an IBC', 'Counted in the run’s “New IBCs filled”. Only an administrator changes it; the change is logged.'))) : null);
+    itemSection('General',
+      nameInp ? el('div', { class: 'form-row' }, field('Name', nameInp), field('Reason for renaming', renameReason)) : null,
+      nameInp && c.isContainer ? el('div', { class: 'help' }, 'Records already written keep the name they were written with; the new name is used from now on.') : null,
+      el('div', { class: 'form-row' },
+        field('Item #', el('input', { id: 'c_itemno', value: c.itemNumber ?? '', placeholder: 'Auto-assigned (e.g. RGT-008) — leave blank' })),
+        field('Stock unit (fixed)', el('input', { value: c.unit, disabled: true }))),
+      el('div', { class: 'form-row' },
+        field('Reorder level', el('input', { type: 'number', id: 'c_re', value: c.reorderLevel, step: '0.1' })),
+        field('Cost per unit', el('input', { type: 'number', id: 'c_cost', value: c.costPerUnit ?? '', step: '0.01' }))),
+      field('Warehouse location', editableSelect(locs, 'c_loc'))),
+    isPlainReagent ? itemSection('Product identity',
+      field('Reagent type (items of one type are offered together in the production log)', typeSel),
+      el('div', { class: 'form-row' }, field('Chemical', chemInp), field('Manufacturer', makerInp)),
+      el('div', { class: 'form-row' }, field('Grade (one or more)', gradeSel.el), field('Form or concentration (one or more)', formSel.el)),
+      el('div', { class: 'check-group' }, checkLine(organicCb, 'Organic grade', 'The only grade an organic product may use. Changes are logged.'),
+        defaultCb ? checkLine(defaultCb, 'Default ' + c.reagentType + ' item', c.isTypeDefault ? 'This is the item the production log preselects. To change it, open the item that should be the default.' : 'Preselected in the production log for ' + c.reagentType + '. The change is logged.') : null),
+      identityHelp, identityHelp ? field('Reason for the change', reasonInp) : null)
+      : itemSection('Container properties',
+        el('div', { class: 'form-row' }, field('Manufacturer', makerInp), field('Volume (L)', litresInp)),
+        el('div', { class: 'check-group' }, checkLine(ibcCb, IBC_FLAG_LABEL, IBC_FLAG_HELP))),
+    itemSection('Approved suppliers', supplierEditor(c)),
+    itemSection('History', prevNames));
   body.querySelector('#c_loc').value = c.location || '';
-  body.append(supplierEditor(c));
   modal('Edit ' + c.name, body, async () => {
     const payload = { reorderLevel: +body.querySelector('#c_re').value, costPerUnit: body.querySelector('#c_cost').value || null, location: body.querySelector('#c_loc').value,
       itemNumber: body.querySelector('#c_itemno').value };
@@ -7958,7 +7969,7 @@ function editC(c) {
     if (organicCb) payload.organic = organicCb.checked;
     if (nameInp && nameInp.value.trim() !== c.name) { payload.name = nameInp.value; payload.renameReason = renameReason.value; }          // KW-89
     if (defaultCb && defaultCb.checked && !c.isTypeDefault) payload.isTypeDefault = true;
-    payload.manufacturer = makerInp.value; payload.manufacturerCode = mcodeInp.value;           // KW-86
+    payload.manufacturer = makerInp.value;                                                    // KW-86 (KW-110: the product code is not sent, so it is kept)
     if (isPlainReagent) { payload.chemical = chemInp.value; payload.grade = gradeSel.value; payload.form = formSel.value; payload.identityReason = reasonInp.value; }
     await api('PUT', '/consumables/' + c.id, payload);
     State.ref = await api('GET', '/refdata');
@@ -8019,7 +8030,6 @@ function addConsumable() {
   const organicNew = el('input', { type: 'checkbox' });
   const nameInp = el('input', { id: 'n_name' });
   const chem = el('input', { id: 'n_chem', placeholder: 'e.g. Potassium sorbate' }), maker = el('input', { id: 'n_maker', placeholder: 'the maker, not the seller' });
-  const mcode = el('input', { id: 'n_mcode', placeholder: 'optional' });
   const gradeSel = itemChoices(ITEM_GRADES, 'Select grade(s)…', 'Other grade(s), separated by commas', () => refreshName());
   const formSel = itemChoices(ITEM_FORMS, 'Select form(s) (optional)…', 'Other form or concentration, e.g. 15 % PAA', () => refreshName());
   const dupCb = el('input', { type: 'checkbox' });
@@ -8037,27 +8047,29 @@ function addConsumable() {
     el('div', { class: 'card', style: 'margin:0 0 10px;padding:10px' }, el('b', {}, 'One item = one specific product. '),
       'A different manufacturer, grade, form / concentration, organic status or safety data sheet means a NEW item. A different supplier or distributor is NOT a new item: add it as an approved supplier of the item. ',
       'The lot / batch number and the pack size are recorded when you receive.'),
-    el('div', { class: 'form-row' }, field('Reagent type (items of one type are offered together in the production log)', typeSel), field('Chemical', chem)),
-    el('div', { class: 'form-row' }, field('Manufacturer *', maker), field('Manufacturer product code', mcode)),
-    el('div', { class: 'form-row' }, field('Grade * (one or more)', gradeSel.el), field('Form or concentration (one or more)', formSel.el)),
-    el('div', { class: 'check-group' },
-      checkLine(organicNew, 'Organic grade', 'The only grade an organic product may use.'),
-      cipCb ? checkLine(cipCb, 'CIP cleaning agent', 'Offered on CIP Log lines.') : null),
-    field('Name (a short name suggested from the fields above; you can edit it)', nameInp),
-    el('div', { class: 'help', style: 'margin:-4px 0 8px' }, useSuggested),
-    el('div', { class: 'form-row' }, field('Stock unit', selectFrom('', STOCK_UNITS.map(u => [u, u]), null, 'n_unit')),
-      field('Item #', el('input', { id: 'n_itemno', placeholder: 'Auto-assigned (e.g. RGT-008) — leave blank' }))),
-    el('div', { class: 'form-row' }, field('On hand', el('input', { type: 'number', id: 'n_oh', value: '0' })),
-      field('Reorder level', el('input', { type: 'number', id: 'n_re', value: '0' }))),
-    el('div', { class: 'form-row' }, field('Cost per unit', el('input', { type: 'number', id: 'n_cost', step: '0.01' })),
-      field('Warehouse location', editableSelect(locs, 'n_loc'))),
+    itemSection('General',
+      field('Name (suggested from Product identity below; you can edit it)', nameInp),
+      el('div', { class: 'help', style: 'margin:-4px 0 8px' }, useSuggested),
+      el('div', { class: 'form-row' }, field('Stock unit (fixed once added)', selectFrom('', STOCK_UNITS.map(u => [u, u]), null, 'n_unit')),
+        field('Item #', el('input', { id: 'n_itemno', placeholder: 'Auto-assigned (e.g. RGT-008) — leave blank' }))),
+      el('div', { class: 'form-row' }, field('On hand', el('input', { type: 'number', id: 'n_oh', value: '0' })),
+        field('Reorder level', el('input', { type: 'number', id: 'n_re', value: '0' }))),
+      el('div', { class: 'form-row' }, field('Cost per unit', el('input', { type: 'number', id: 'n_cost', step: '0.01' })),
+        field('Warehouse location', editableSelect(locs, 'n_loc')))),
+    itemSection('Product identity',
+      el('div', { class: 'form-row' }, field('Reagent type (items of one type are offered together in the production log)', typeSel), field('Chemical', chem)),
+      field('Manufacturer *', maker),
+      el('div', { class: 'form-row' }, field('Grade * (one or more)', gradeSel.el), field('Form or concentration (one or more)', formSel.el)),
+      el('div', { class: 'check-group' },
+        checkLine(organicNew, 'Organic grade', 'The only grade an organic product may use.'),
+        cipCb ? checkLine(cipCb, 'CIP cleaning agent', 'Offered on CIP Log lines.') : null)),
     dupRow);
   modal('Add reagent', body, async () => {
     try {
       await api('POST', '/consumables', { name: nameInp.value, unit: body.querySelector('#n_unit').value, onHand: +body.querySelector('#n_oh').value, reorderLevel: +body.querySelector('#n_re').value,
         costPerUnit: body.querySelector('#n_cost').value || null, location: body.querySelector('#n_loc').value, itemNumber: body.querySelector('#n_itemno').value,
         isCipAgent: cipCb ? cipCb.checked : false, reagentType: typeSel.value || null, organic: organicNew.checked,
-        chemical: chem.value, manufacturer: maker.value, manufacturerCode: mcode.value, grade: gradeSel.value, form: formSel.value, confirmDuplicate: dupCb.checked });
+        chemical: chem.value, manufacturer: maker.value, grade: gradeSel.value, form: formSel.value, confirmDuplicate: dupCb.checked });
     } catch (e) {
       if (e.code === 'likely_duplicate') dupRow.classList.remove('hidden');
       throw e;
@@ -8071,19 +8083,20 @@ function addConsumable() {
 // open to everyone via editC / receiveStock / adjustStock below.
 function addContainerType() {
   const locs = State.ref.locations.map(l => [l, l]);
-  const litresInp = el('input', { type: 'number', min: '0', step: 'any', placeholder: 'e.g. 1000 for IBC -- blank if not an FG package' });
+  const litresInp = el('input', { type: 'number', min: '0', step: 'any', placeholder: 'e.g. 1000 for an IBC; blank if not a finished-goods package' });
   const ibcCb = el('input', { type: 'checkbox' });
   const body = el('div', {},
-    el('div', { class: 'form-row' }, field('Name', el('input', { id: 'n_name', placeholder: 'e.g. 4 L' })),
-      field('Stock unit', (() => { const s = selectFrom('', STOCK_UNITS.map(u => [u, u]), null, 'n_unit'); s.value = 'ea'; return s; })())),
-    field('Item #', el('input', { id: 'n_itemno', placeholder: 'Auto-assigned (e.g. RGT-008) — leave blank' })),
-    el('div', { class: 'form-row' }, field('On hand', el('input', { type: 'number', id: 'n_oh', value: '0' })),
-      field('Reorder level', el('input', { type: 'number', id: 'n_re', value: '0' }))),
-    el('div', { class: 'form-row' }, field('Cost per unit', el('input', { type: 'number', id: 'n_cost', step: '0.01' })),
-      field('Warehouse location', editableSelect(locs, 'n_loc'))),
-    el('div', { class: 'form-row' }, field('Volume (L, blank if not an FG package)', litresInp),
-      el('div', { class: 'check-group' }, checkLine(ibcCb, 'Counts as an IBC', 'Counted in a run’s “New IBCs filled” (needs a volume).'))),
-    el('div', { class: 'form-row' }, field('Manufacturer (optional)', el('input', { id: 'n_maker', placeholder: 'the maker, not the seller' })), field('Manufacturer product code (optional)', el('input', { id: 'n_mcode' }))));
+    itemSection('General',
+      el('div', { class: 'form-row' }, field('Name', el('input', { id: 'n_name', placeholder: 'e.g. 4 L' })),
+        field('Stock unit (fixed once added)', (() => { const s = selectFrom('', STOCK_UNITS.map(u => [u, u]), null, 'n_unit'); s.value = 'ea'; return s; })())),
+      field('Item #', el('input', { id: 'n_itemno', placeholder: 'Auto-assigned (e.g. PKG-008) — leave blank' })),
+      el('div', { class: 'form-row' }, field('On hand', el('input', { type: 'number', id: 'n_oh', value: '0' })),
+        field('Reorder level', el('input', { type: 'number', id: 'n_re', value: '0' }))),
+      el('div', { class: 'form-row' }, field('Cost per unit', el('input', { type: 'number', id: 'n_cost', step: '0.01' })),
+        field('Warehouse location', editableSelect(locs, 'n_loc')))),
+    itemSection('Container properties',
+      el('div', { class: 'form-row' }, field('Manufacturer (optional)', el('input', { id: 'n_maker', placeholder: 'the maker, not the seller' })), field('Volume (L)', litresInp)),
+      el('div', { class: 'check-group' }, checkLine(ibcCb, IBC_FLAG_LABEL, 'Tick this for 1,000 L IBC totes: each one a production run fills is counted as a new IBC (needs a volume).'))));
   modal('Add container type', body, async () => {
     await api('POST', '/consumables', {
       name: body.querySelector('#n_name').value, unit: body.querySelector('#n_unit').value,
@@ -8091,7 +8104,7 @@ function addContainerType() {
       costPerUnit: body.querySelector('#n_cost').value || null, location: body.querySelector('#n_loc').value,
       isContainer: true, litresEach: litresInp.value.trim() === '' ? null : +litresInp.value,
       isIbc: ibcCb.checked, itemNumber: body.querySelector('#n_itemno').value,
-      manufacturer: body.querySelector('#n_maker').value, manufacturerCode: body.querySelector('#n_mcode').value
+      manufacturer: body.querySelector('#n_maker').value
     });
     State.ref = await api('GET', '/refdata');
     toast('Container type added'); render();
@@ -8767,7 +8780,7 @@ const CALCULATIONS = [
   },
   {
     title: 'Output (L) / New IBCs filled',
-    formula: 'Output (L) = Σ over container units of (total qty of that unit × litres each)   ·   New IBCs filled = Σ qty of the units flagged “Counts as an IBC” (Inventory Items → Edit)',
+    formula: 'Output (L) = Σ over container units of (total qty of that unit × litres each)   ·   New IBCs filled = Σ qty of the units flagged “Count in a run’s New IBCs filled” (Inventory Items → Edit → Container properties; logged as “Counts as an IBC”)',
     description: 'A run’s total bottled output and IBC usage, computed from the Packaging table’s entries (rows naming the same container, under its current or an earlier name, are added up) using each container’s litres-each value (Inventory Items → Packaging). Once a finished-goods lot exists for a unit, the litres-each it was created with are used, so changing a container’s size later does not rewrite a finished run.',
     location: 'Production → Packaging section, applied when a run is finalized',
     settings: [],
