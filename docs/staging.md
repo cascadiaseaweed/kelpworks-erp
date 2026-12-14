@@ -64,6 +64,23 @@ Menu names are as of writing and may be worded slightly differently in the Rende
 
 What staging cannot tell you: how real users will behave with a change, or anything that depends on the live service's own settings (environment variables). After a live deploy, do the spot-check in [release-guide.md](release-guide.md).
 
+## Filling staging with test production runs
+
+Live has few runs (it was cleared for the clean start), so a copy of it may not hold the runs a change request needs: drafts part-way through the log, runs waiting for review, runs waiting for Quality, released runs with stock on hand. `tools/seed_test_runs.py` makes them through the same API the browser uses, so every rule, log line and stock movement is real. Step-by-step work instruction and every argument: [`docs/seed-test-runs.md`](seed-test-runs.md).
+
+```
+py tools/seed_test_runs.py --target https://<staging address> --email <your email> --drafts 2 --finalized 2 --reviewed 2 --released 3
+```
+
+- It **refuses any server that is not staging or development** (it reads `/api/env`), so it can never write to live. `--dry-run` shows the plan and creates nothing; otherwise you type `SEED` to go on.
+- Each run gets its own totes (checked in through harvest check-in), plausible random log values and two small placeholder feedstock photos; run dates are spread over the last `--days` (60) days. `--seed N` makes the values repeatable, `--totes N` sets totes per run (2).
+- Everything it creates says **TEST DATA (seed_test_runs)** in its notes. Stock moves as in a real run (it may go negative, which never blocks a run).
+- **Review** needs a Production Manager and **release** a Quality Manager (Admin > Users); by default your account signs both. `--reviewer-email` / `--releaser-email` name other accounts (each password is asked once). Releasing also needs `coa_application_rate_kg_ha` above 0 on the Calculations page; without it the tool says so and stops those runs at "reviewed". Released runs get a placeholder lab report and passing microbial and heavy-metal results.
+- The processing lot number is always today's date (the server sets it when the run is created); only the run date is in the past.
+- The password is typed at the prompt (or set `KELP_SEED_PASSWORD` for your own account); it is never stored.
+
+To start again from a clean copy, refresh staging from live ([above](#refreshing-staging-from-live-each-time)).
+
 ## What a restore does and does not do
 
 - Replaces the staging database and every document, lab template and SOP with the backup's.
