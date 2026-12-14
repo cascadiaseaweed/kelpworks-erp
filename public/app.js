@@ -4683,7 +4683,7 @@ async function openHistoricalRun() {
   const dateInp = el('input', { type: 'date', max: todayStr() });
   const locSel = productionLocationSelect('hr_loc');
   const operatorsSelect = buildOperatorsSelect('');
-  const inv = selectFrom('', [['count', 'Count it: deduct stock and assign supplier lots as of the run date'], ['skip', 'Leave inventory alone: no stock or lot effect']]);
+  const inv = selectFrom('', [['count', 'Count it: deduct stock and assign manufacturer lots as of the run date'], ['skip', 'Leave inventory alone: no stock or lot effect']]);
   const rel = selectFrom('', [['review', 'Normal review and Quality release (needs lab results for the gate)'], ['grandfather', 'Grandfathered: released as entered, no review or Quality sign-off']]);
   const body = el('div', {},
     el('div', { class: 'help', style: 'margin-bottom:8px' }, 'Enter a run that already happened. It keeps the lot number and date you type, and its log does not have to be complete. Enter runs from oldest to newest.'),
@@ -5267,7 +5267,7 @@ async function openRun(draftSummary, opts) {
     const h = draft.historical;
     body.prepend(el('div', { class: 'sign-box', style: 'margin-bottom:10px' }, el('b', {}, 'Historical run. '),
       'Original lot ' + draft.processingLot + ' dated ' + draft.runDate + '. Required fields are not enforced when you finalize (what is missing is recorded). Inventory: ',
-      el('b', {}, h.deductInventory ? 'counted (stock and supplier lots as of the run date)' : 'left alone'), '. Release: ',
+      el('b', {}, h.deductInventory ? 'counted (stock and manufacturer lots as of the run date)' : 'left alone'), '. Release: ',
       el('b', {}, h.release === 'grandfather' ? 'grandfathered, no review or Quality sign-off' : 'normal review and Quality release'), '.'));
   }
   modal(draft ? 'Production run — ' + draft.processingLot : 'New production run', body, finalizeRun, 'Finalize run',
@@ -5690,7 +5690,7 @@ async function openRecallReport(d) {
   const r = await api('GET', '/release/runs/' + d.id + '/recall');
   modal('Where did ' + d.lot + ' go?', recallReportBody(r, d.lot), async () => {}, 'Close', { wide: true, noCancel: true });
 }
-// The recall trace of a run (customers, lots, shipments, supplier lots), drawn by the recall window and by the loss report (KW-99).
+// The recall trace of a run (customers, lots, shipments, manufacturer lots), drawn by the recall window and by the loss report (KW-99).
 function recallReportBody(r, lot) {
   const d = { lot };
   const body = el('div', {});
@@ -5709,10 +5709,10 @@ function recallReportBody(r, lot) {
     l.shipments.forEach(x => rows.push([x.shipmentNo, x.date, x.customer || '—', num(fmt(x.qty)), x.status, x.reference || '—', x.carrier ? x.carrier + (x.tracking ? ' ' + x.tracking : '') : '—']));
   });
   body.append(table(['Shipment', 'Date', 'Customer', 'Units', 'Status', 'Reference', 'Carrier'], rows, [false, false, false, true, false, false, false]));
-  body.append(el('h4', { style: 'margin:12px 0 4px' }, 'What went into it (supplier lots)'));
+  body.append(el('h4', { style: 'margin:12px 0 4px' }, 'What went into it (manufacturer lots)'));
   const mrows = [];
   r.materials.forEach(x => (x.lots.length ? x.lots : [null]).forEach(l => mrows.push([x.item, num(fmt(l ? l.qty : x.used, 2) + ' ' + x.unit), l ? l.supplierLot : '—', l ? (l.supplier || '—') : '—', l ? (l.expiryDate || '—') : '—'])));
-  body.append(mrows.length ? table(['Item', 'Used', 'Supplier lot', 'Supplier', 'Expiry'], mrows, [false, true, false, false, false]) : el('div', { class: 'help' }, 'No inventory usage is recorded against this run.'));
+  body.append(mrows.length ? table(['Item', 'Used', 'Manufacturer lot', 'Supplier', 'Expiry'], mrows, [false, true, false, false, false]) : el('div', { class: 'help' }, 'No inventory usage is recorded against this run.'));
   return body;
 }
 async function openReleaseRun(id) {
@@ -7164,7 +7164,7 @@ function stockLocationsCell(c, digits) {
 }
 const STOCK_UNITS = ['kg', 'g', 'L', 'mL', 'ea'];
 const COUNT_REASONS = ['Stocktake correction', 'Damaged', 'Expired', 'Spill or loss', 'Found or returned', 'Other'];
-const DOC_KINDS = [['invoice', 'Invoice'], ['delivery', 'Delivery document (BOL / packing slip)'], ['coa', 'Certificate of analysis'], ['freight', 'Freight invoice'], ['other', 'Other']];
+const DOC_KINDS = [['invoice', 'Invoice'], ['delivery', 'Delivery document (BOL / packing slip)'], ['coa', 'Certificate of analysis'], ['freight', 'Freight invoice'], ['condition', 'Arrival problem picture'], ['other', 'Other']];
 const docKindName = k => (DOC_KINDS.find(x => x[0] === k) || [k, k])[1];
 function adjustC(c, sign) { return sign > 0 ? receiveStock(c) : adjustStock(c); }
 function receiptDocUrl(rid, aid) { return '/api/receipts/' + rid + '/attachments/' + aid + '/download?token=' + encodeURIComponent(dlToken()); }
@@ -7525,8 +7525,32 @@ function supplierPicker(c, current) {
     },
   };
 }
-// Receiving stock records a LOT per supplier lot: who supplied it, the supplier's lot number, when it arrived and when it expires, and ONE delivery (invoice, PO, order, carrier, documents)
-// that all the lots of the invoice share. Every later use of the item is assigned to a lot automatically (earliest expiry first), which is what lets a recall be traced.
+// KW-109 (N. Wrana 2026-12-12): the Receive window serves the operator receiving the goods. It asks ONLY for the supplier (from the item's approved list: the approved-supplier check stays),
+// the received date, where it is put away (KW-108), the PO / reference, the shipping documents (file or camera), notes, the condition on arrival (a Problem needs a description; pictures
+// by camera or file) and the lots: Shipped (what the supplier sent) and Accepted (what goes into stock). Less accepted than shipped needs Condition = Problem; a lot refused in full is kept
+// as a zero lot. Invoice, order, carrier, costs and the rest stay on the delivery and are filled in later from its Documents window. Lots, stock and recall tracing are unchanged.
+function filePickerRow(label, opts) {
+  opts = opts || {};
+  const files = [], list = el('div', { class: 'help', style: 'margin-top:4px' });
+  const chooser = el('input', { type: 'file', multiple: true, accept: opts.accept || '', style: 'display:none' });
+  const camInput = el('input', { type: 'file', accept: 'image/*', capture: 'environment', style: 'display:none' });
+  const draw = () => {
+    list.innerHTML = '';
+    files.forEach((f, i) => list.append(el('div', {}, '📎 ' + f.name + ' ',
+      el('button', { type: 'button', class: 'secondary', style: 'padding:0 6px', onclick: () => { files.splice(i, 1); draw(); } }, 'Remove'))));
+  };
+  const add = fs => { files.push(...[...fs].filter(Boolean)); draw(); };
+  chooser.addEventListener('change', () => { add(chooser.files); chooser.value = ''; });
+  camInput.addEventListener('change', () => { add(camInput.files); camInput.value = ''; });
+  const node = el('div', { class: 'field' }, el('label', {}, label),
+    el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' },
+      el('button', { type: 'button', class: 'secondary', onclick: () => chooser.click() }, opts.uploadLabel || 'Upload file'),
+      el('button', { type: 'button', class: 'secondary', onclick: async () => {
+        const shot = await takePhotoFile();
+        if (shot === undefined) camInput.click(); else if (shot) add([shot]);
+      } }, '📷 Take photo'), chooser, camInput), list);
+  return { node, files };
+}
 async function receiveStock(c) {
   const today = todayStr();
   let last = null;
@@ -7534,157 +7558,91 @@ async function receiveStock(c) {
   const packaging = c.isContainer;
   const inp = (attrs, v) => el('input', Object.assign({}, attrs || {}, v != null ? { value: v } : {}));
   c = Object.assign({}, c, { suppliers: ((await api('GET', '/consumables/' + c.id + '/suppliers')).suppliers) || [] });
-  const supPick = supplierPicker(c, last && last.supplier || ''), rec = inp({ type: 'date' }, today), recLoc = stockLocationSelect(c);
-  const inv = inp({ placeholder: 'supplier invoice number' }), invDate = inp({ type: 'date' }), po = inp({ placeholder: 'your PO number' }), ord = inp({ placeholder: 'supplier order / sales order' });
-  const doc = inp({ placeholder: 'bill of lading / packing slip / PRO' }), car = inp({ placeholder: 'carrier' }), ship = inp({ type: 'date' });
-  const code = inp({ placeholder: 'supplier product code (optional)' }, last && last.supplierItemCode || '');
-  const cond = selectFrom('', [['', '—'], ['ok', 'OK'], ['issue', 'Problem found']]), condNote = inp({ placeholder: 'what was wrong' });
-  const nt = inp({ placeholder: 'optional' });
-  const cur = inp({ placeholder: 'CAD', maxlength: '3', style: 'text-transform:uppercase' }), frt = inp({ type: 'number', min: '0', step: 'any', placeholder: 'freight' });
-  const tax = inp({ type: 'number', min: '0', step: 'any', placeholder: 'tax' }), tot = inp({ type: 'number', min: '0', step: 'any', placeholder: 'invoice total' });
-  const kind = selectFrom('', DOC_KINDS), files = el('input', { type: 'file', multiple: true });
-  // ---- KW-82: fill the window from a document. It only PROPOSES: every value it fills is tagged "from document" until you edit it, and nothing is saved until you press Receive. ----
-  let readId = null, readFile0 = null;
-  const marked = new Map();                                       // input -> its "from document" tag
-  const unmark = x => { const t = marked.get(x); if (t) { t.remove(); marked.delete(x); } };
-  function tag(x) {
-    unmark(x);
-    const t = badge('pending_release', 'from document'); t.style.marginLeft = '6px';
-    x.insertAdjacentElement('afterend', t); marked.set(x, t);
-    const gone = () => { unmark(x); x.removeEventListener('input', gone); x.removeEventListener('change', gone); };
-    x.addEventListener('input', gone); x.addEventListener('change', gone);
-  }
-  function mark(x, v) { x.value = v; tag(x); }
-  const readFile = el('input', { type: 'file', accept: '.pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png' });
-  const readStatus = el('div', { class: 'help' }), readWarn = el('div', {}), readSaid = el('div', {}), linePick = el('div', {});
-  const readBtn = el('button', { type: 'button', class: 'secondary', onclick: () => readDocument().catch(e => { readStatus.textContent = ''; readBtn.disabled = false; toast(e.message, true); }) }, 'Read document');
-  api('GET', '/invoice-reading').then(s => {
-    if (!readStatus.textContent) readStatus.textContent = 'Text PDFs are read here. Scans and photos: ' + (s.ready ? 'read by the Claude service (switched on).' : 'not read (an administrator can switch this on); they are attached and you enter the values by hand.');
-  }).catch(() => { /* a courtesy line */ });
-  async function readDocument() {
-    const f0 = readFile.files[0];
-    if (!f0) { toast('Choose the document first.', true); return; }
-    readBtn.disabled = true; readStatus.textContent = 'Reading… (a scan can take up to a minute)';
-    const f = await prepareUpload(f0);
-    const r = await api('POST', '/consumables/' + c.id + '/read-document', { filename: f.name, dataB64: await fileB64(f) });
-    readBtn.disabled = false;
-    applyReading(r, f0);
-  }
-  function applyReading(r, f0) {
-    readId = r.readId; readFile0 = f0;
-    [...marked.keys()].forEach(unmark);
-    readWarn.innerHTML = ''; readSaid.innerHTML = ''; linePick.innerHTML = '';
-    const p = r.proposal;
-    if (!p) { readStatus.textContent = r.message || 'Nothing could be read from this document.'; return; }
-    readStatus.textContent = (r.reader === 'ai' ? 'Read by the Claude service from the page image. ' : 'Read from the text of the PDF. ')
-      + 'Check every value marked “from document”, then press Receive. Nothing is saved until you do.';
-    (r.warnings || []).forEach(w => readWarn.append(el('div', { class: 'help', style: 'color:var(--danger)' }, '⚠ ' + w)));
-    const F = p.fill, said = [];
-    if (F.supplier) { const s = supPick.set(F.supplier); if (s) tag(s); }
-    if (p.said && p.said.supplier) said.push('Supplier on the document: ' + p.said.supplier + ' (it is not on this item’s approved list: choose a supplier yourself)');
-    const setIf = (x, v) => { if (v != null && v !== '') mark(x, v); };
-    setIf(inv, F.invoiceNo); setIf(invDate, F.invoiceDate); setIf(po, F.poNumber); setIf(ord, F.orderNo); setIf(doc, F.deliveryDoc); setIf(car, F.carrier); setIf(ship, F.shipDate);
-    setIf(cur, F.currency); setIf(frt, F.freight); setIf(tax, F.tax); setIf(tot, F.invoiceTotal);
-    if (p.lines.length) {
-      const lineSel = selectFrom('', [['', '— choose the line for ' + c.name + ' —'], ...p.lines.map(l => [String(l.index),
-        (l.itemCode ? l.itemCode + '  ' : '') + (l.description || '(no description)') + (l.qty != null ? ' — ' + fmt(l.qty, 3) + ' ' + (l.unit || '') : '')])]);
-      lineSel.addEventListener('change', () => applyLine(lineSel.value === '' ? null : p.lines[+lineSel.value]));
-      linePick.append(field('Document line for this item', lineSel), el('div', { class: 'help' }, p.chosen != null
-        ? 'Chosen because ' + p.chosenHow + '. Choose another if it is the wrong line.' : 'The document has ' + p.lines.length + ' line' + (p.lines.length === 1 ? '' : 's')
-          + ': choose the one for this item. Choosing a line replaces the lot rows below.'));
-      if (p.chosen != null) { lineSel.value = String(p.chosen); applyLine(p.lines[p.chosen]); }
-    } else said.push('No product line was recognised on the document: enter the lots by hand.');
-    said.forEach(t => readSaid.append(el('div', { class: 'help' }, t)));
-  }
-  function applyLine(l) {
-    readSaid.innerHTML = '';
-    rows.splice(0).forEach(r => r.tr.remove());                     // the lot rows become what the chosen line shows
-    if (!l) { addRow(); return; }
-    const F = l.fill, lots = F.supplierLots.length ? F.supplierLots : [''];
-    lots.forEach(lot => {
-      addRow();
-      const r = rows[rows.length - 1];
-      if (lot) mark(r.lot, lot);
-      if (F.qty != null && lots.length === 1) mark(r.qty, F.qty);
-      if (F.unitPrice != null) mark(r.price, F.unitPrice);
-      if (F.expiryDate) mark(r.exp, F.expiryDate);
-      r.upd();
-      r.desc = F.invoiceDescription; r.lineTotal = lots.length === 1 ? F.lineTotal : null;
-    });
-    if (F.supplierItemCode) mark(code, F.supplierItemCode);
-    (l.said || []).forEach(t => readSaid.append(el('div', { class: 'help' }, 'Document says: ' + t)));
-  }
-  const packOpts = () => [['', '— type the quantity in ' + c.unit + ' —'], ...(c.packs || []).map(p => [String(p.id), p.name + ' (' + fmt(p.qtyPerPack, 2) + ' ' + c.unit + ')']), ['new', '+ New pack size…']];
+  const supPick = supplierPicker(c, last && last.supplier || ''), rec = inp({ type: 'date', max: today }, today), recLoc = stockLocationSelect(c);
+  const po = inp({ placeholder: 'PO number, or any number that ties it to the invoice' });
+  const nt = el('textarea', { rows: 2, placeholder: 'optional' });
+  const cond = selectFrom('', [['ok', 'OK'], ['issue', 'Problem']]);
+  const condNote = el('textarea', { rows: 2, placeholder: 'what was wrong, what was refused and what happens to it (returned, destroyed…)' });
+  const shipDocs = filePickerRow('Shipping documents (bill of lading, packing slip…)');
+  const condPics = filePickerRow('Pictures of the problem', { accept: 'image/*', uploadLabel: 'Upload photo' });
+  const problemBox = el('div', { style: 'display:none' }, field(reqLabel('What was wrong'), condNote), condPics.node);
+  const packOpts = () => [['', '— in ' + c.unit + ' —'], ...(c.packs || []).map(p => [String(p.id), p.name + ' (' + fmt(p.qtyPerPack, 2) + ' ' + c.unit + ')']), ['new', '+ New pack size…']];
   const rows = [], tbody = el('tbody', {});
+  const shortNote = el('div', { class: 'help', style: 'color:var(--danger);display:none' }, 'Less was accepted than was shipped: set Condition on arrival to Problem and describe what was refused.');
+  const anyShort = () => rows.some(r => r.shipped.value !== '' && +r.qty.value < +r.shipped.value);
+  const syncCond = () => {
+    problemBox.style.display = cond.value === 'issue' ? '' : 'none';
+    shortNote.style.display = anyShort() && cond.value !== 'issue' ? '' : 'none';
+  };
+  cond.addEventListener('change', syncCond);
   function addRow() {
     const r = {};
     r.pack = selectFrom('', packOpts());
-    r.qty = inp({ type: 'number', min: '0', step: 'any', placeholder: 'quantity (' + c.unit + ')' });
+    r.shipped = inp({ type: 'number', min: '0', step: 'any', placeholder: 'shipped' });
+    r.qty = inp({ type: 'number', min: '0', step: 'any', placeholder: 'accepted' });
     r.newName = inp({ placeholder: 'pack name, e.g. Box, 50 lb', style: 'display:none;margin-top:4px' });
     r.newQty = inp({ type: 'number', min: '0', step: 'any', placeholder: c.unit + ' per pack', style: 'display:none;margin-top:4px' });
-    r.lot = inp({ placeholder: packaging ? 'optional (invoice no. is used)' : 'printed on the package' });
+    r.lot = inp({ placeholder: packaging ? 'optional (the PO number is used)' : 'printed on the package' });
     r.exp = inp({ type: 'date' });
     r.price = inp({ type: 'number', min: '0', step: 'any', placeholder: 'price' });
     r.total = el('div', { class: 'help', style: 'margin:2px 0 0' });
-    r.desc = null; r.lineTotal = null;                              // as printed on the invoice (KW-82), set when a document line is chosen
     const upd = () => {
       const isNew = r.pack.value === 'new', p = (c.packs || []).find(x => String(x.id) === r.pack.value);
-      r.newName.style.display = r.newQty.style.display = isNew ? 'block' : 'none';          // block: stacked under the pack choice (table cells do not wrap, so inline inputs spilled over the Quantity and Supplier lot columns)
-      r.qty.placeholder = (p || isNew) ? 'number of packs' : 'quantity (' + c.unit + ')';
+      r.newName.style.display = r.newQty.style.display = isNew ? 'block' : 'none';          // block: stacked under the pack choice (table cells do not wrap)
+      r.qty.placeholder = (p || isNew) ? 'packs accepted' : 'accepted (' + c.unit + ')';
+      r.shipped.placeholder = (p || isNew) ? 'packs shipped' : 'shipped (' + c.unit + ')';
       r.price.placeholder = p || isNew ? 'price per pack' : 'price per ' + c.unit;
       const per = isNew ? +r.newQty.value : (p ? p.qtyPerPack : null);
-      r.total.textContent = per && +r.qty.value ? '= ' + fmt(per * +r.qty.value, 3) + ' ' + c.unit : '';
+      const refused = r.shipped.value !== '' && +r.shipped.value > +r.qty.value ? +r.shipped.value - +r.qty.value : 0;
+      const q = v => fmt(v, v % 1 ? 3 : 0);                          // a whole number shows no decimals ("1,000" would read as a thousand)
+      r.total.textContent = (per && +r.qty.value ? '= ' + q(per * +r.qty.value) + ' ' + c.unit + ' into stock' : '') + (refused ? (per && +r.qty.value ? '; ' : '') + q(refused) + ' refused' : '');
+      syncCond();
     };
-    r.upd = upd;
-    [r.pack, r.qty, r.newQty].forEach(x => { x.addEventListener('input', upd); x.addEventListener('change', upd); });
-    r.tr = el('tr', {}, el('td', {}, r.pack, r.newName, r.newQty), el('td', {}, r.qty, r.total), el('td', {}, r.lot), el('td', {}, r.exp), el('td', {}, r.price),
-      el('td', {}, el('button', { type: 'button', class: 'secondary', onclick: () => { if (rows.length > 1) { rows.splice(rows.indexOf(r), 1); r.tr.remove(); } } }, '✕')));
+    [r.pack, r.qty, r.shipped, r.newQty].forEach(x => { x.addEventListener('input', upd); x.addEventListener('change', upd); });
+    r.tr = el('tr', {}, el('td', {}, r.pack, r.newName, r.newQty), el('td', {}, r.shipped), el('td', {}, r.qty, r.total), el('td', {}, r.lot), el('td', {}, r.exp), el('td', {}, r.price),
+      el('td', {}, el('button', { type: 'button', class: 'secondary', onclick: () => { if (rows.length > 1) { rows.splice(rows.indexOf(r), 1); r.tr.remove(); syncCond(); } } }, '✕')));
     rows.push(r); tbody.append(r.tr);
     upd();
   }
   addRow();
   const body = el('div', {},
-    el('div', { class: 'card', style: 'margin:0 0 10px;padding:10px' }, el('h4', { style: 'margin:0 0 4px' }, 'Fill from a document (optional)'),
-      el('div', { class: 'form-row' }, field('Invoice or delivery document (PDF, JPG or PNG)', readFile), el('div', { class: 'field' }, el('label', {}, ' '), readBtn)),
-      readStatus, readWarn, linePick, readSaid),
-    el('h4', { style: 'margin:0 0 4px' }, 'Delivery'),
-    el('div', { class: 'form-row' }, field('Supplier', supPick.node), field('Received date', rec), field('Put away at', recLoc)),
-    el('div', { class: 'form-row' }, field('Invoice number', inv), field('Invoice date', invDate)),
-    el('div', { class: 'form-row' }, field('PO number', po), field('Supplier order number', ord)),
-    el('div', { class: 'form-row' }, field('Delivery document no.', doc), field('Carrier', car), field('Ship date', ship)),
-    el('div', { class: 'form-row' }, field('Condition on arrival', cond), field('If a problem, what', condNote)),
-    el('div', { class: 'form-row' }, field('Currency', cur), field('Freight', frt), field('Tax', tax), field('Invoice total', tot)),
+    el('div', { class: 'form-row' }, field('Supplier', supPick.node), field(reqLabel('Received date'), rec), field('Put away at', recLoc)),
+    el('div', { class: 'form-row' }, field('PO / reference number (if available)', po)),
+    shipDocs.node,
+    el('div', { class: 'form-row' }, field(reqLabel('Condition on arrival'), cond)),
+    problemBox,
     el('h4', { style: 'margin:10px 0 4px' }, 'Lots received (' + c.unit + ')'),
-    el('div', { class: 'tablewrap' }, el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, 'Pack'), el('th', {}, 'Quantity'), el('th', {}, packaging ? 'Supplier lot' : 'Supplier lot *'), el('th', {}, 'Expiry'), el('th', {}, 'Price (excl. tax)'), el('th', {}, ''))), tbody)),
-    el('div', { style: 'margin:6px 0' }, el('button', { type: 'button', class: 'secondary', onclick: addRow }, '+ Another supplier lot')),
-    field('Supplier product code', code), field('Notes', nt),
-    el('h4', { style: 'margin:10px 0 4px' }, 'Documents (optional)'),
-    el('div', { class: 'form-row' }, field('Type', kind), field('Files — invoice, bill of lading, certificate of analysis', files)),
-    el('div', { class: 'help' }, 'One delivery can hold several supplier lots (an invoice can list two lots for two totes). Lots received with the same supplier and invoice number share one delivery, so the invoice is attached once. '
-      + (packaging ? 'Packaging has no supplier lot on its invoice: leave it blank and the invoice number is used. ' : '')
-      + 'You can add documents or fill in missing details later from the lot’s Documents button. Stock is always counted in ' + c.unit + '; a pack size only converts what you type.'));
+    el('div', { class: 'tablewrap' }, el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, 'Pack'), el('th', {}, 'Shipped'), el('th', {}, 'Accepted *'),
+      el('th', {}, packaging ? 'Manufacturer lot' : 'Manufacturer lot *'), el('th', {}, 'Expiry'), el('th', {}, 'Price (excl. tax)'), el('th', {}, ''))), tbody)),
+    shortNote,
+    el('div', { style: 'margin:6px 0' }, el('button', { type: 'button', class: 'secondary', onclick: addRow }, '+ Another manufacturer lot')),
+    field('Notes', nt),
+    el('div', { class: 'help' }, 'Shipped is what the supplier sent (leave it blank when everything was accepted); Accepted is what goes into stock. Units refused at receipt never enter stock: '
+      + 'say what was refused and why under Condition on arrival. A lot refused in full (Accepted 0) is still recorded. '
+      + (packaging ? 'Packaging has no manufacturer lot: leave it blank and the PO number is used. ' : '')
+      + 'Invoice, order and cost details can be added later from the lot’s Documents button. Stock is always counted in ' + c.unit + '; a pack size only converts what you type.'));
   modal('Receive ' + c.name, body, async () => {
+    if (cond.value === 'issue' && !condNote.value.trim()) throw new Error('Describe what was wrong on arrival.');
+    if (anyShort() && cond.value !== 'issue') throw new Error('Less was accepted than was shipped: set Condition on arrival to Problem and describe what was refused.');
     const lines = rows.map(r => {
       const isNew = r.pack.value === 'new', p = (c.packs || []).find(x => String(x.id) === r.pack.value);
-      const base = { supplierLot: r.lot.value, expiryDate: r.exp.value || null, unitPrice: r.price.value === '' ? null : +r.price.value, supplierItemCode: code.value,
-        invoiceDescription: r.desc, lineTotal: r.lineTotal };
+      const base = { supplierLot: r.lot.value, expiryDate: r.exp.value || null, unitPrice: r.price.value === '' ? null : +r.price.value, shipped: r.shipped.value === '' ? null : +r.shipped.value };
       if (isNew) return Object.assign(base, { packs: +r.qty.value, newPack: { name: r.newName.value, qtyPerPack: +r.newQty.value }, priceBasis: 'pack' });
       if (p) return Object.assign(base, { packs: +r.qty.value, packId: p.id, priceBasis: 'pack' });
       return Object.assign(base, { qty: +r.qty.value, priceBasis: 'unit' });
     });
     const supplier = await supPick.resolve();
-    const r = await api('POST', '/consumables/' + c.id + '/receive', { supplier, receivedDate: rec.value, invoiceNo: inv.value, invoiceDate: invDate.value, poNumber: po.value, orderNo: ord.value,
-      deliveryDoc: doc.value, carrier: car.value, shipDate: ship.value, arrivalCondition: cond.value, conditionNote: condNote.value, notes: nt.value, lines,
-      currency: cur.value, freight: frt.value, tax: tax.value, invoiceTotal: tot.value, readId, location: recLoc.value });
-    let msg = 'Received as ' + (r.lots.length > 1 ? r.lots.length + ' lots' : 'lot ' + r.lot.lotCode);
-    if (files.files.length) {
-      try { await uploadReceiptDocs(r.receiptId, [...files.files], kind.value); msg += ' with ' + files.files.length + ' document' + (files.files.length === 1 ? '' : 's'); }
-      catch (e) { toast('Received, but a document could not be attached (' + e.message + '). Attach it from the lot’s Documents button.', true); }
-    }
-    if (readFile0 && !(files.files.length && [...files.files].some(x => x.name === readFile0.name && x.size === readFile0.size))) {       // the document that was read stays attached (once)
-      try { await uploadReceiptDocs(r.receiptId, [readFile0], 'invoice'); msg += ' with the document that was read'; }
-      catch (e) { toast('Received, but the document could not be attached (' + e.message + '). Attach it from the lot’s Documents button.', true); }
-    }
+    const r = await api('POST', '/consumables/' + c.id + '/receive', { supplier, receivedDate: rec.value, poNumber: po.value, arrivalCondition: cond.value,
+      conditionNote: cond.value === 'issue' ? condNote.value : '', notes: nt.value, lines, location: recLoc.value });
+    const accepted = r.lots.filter(l => l.qtyReceived > 0).length;
+    let msg = 'Received as ' + (r.lots.length > 1 ? r.lots.length + ' lots' : 'lot ' + r.lot.lotCode) + (accepted < r.lots.length ? ' (' + (r.lots.length - accepted) + ' refused in full)' : '');
+    const attach = async (fs, kind, what) => {
+      if (!fs.length) return;
+      try { await uploadReceiptDocs(r.receiptId, fs, kind); msg += ', ' + fs.length + ' ' + what; }
+      catch (e) { toast('Received, but a file could not be attached (' + e.message + '). Attach it from the lot’s Documents button.', true); }
+    };
+    await attach(shipDocs.files, 'delivery', 'shipping document' + (shipDocs.files.length === 1 ? '' : 's'));
+    if (cond.value === 'issue') await attach(condPics.files, 'condition', 'problem picture' + (condPics.files.length === 1 ? '' : 's'));
     State.ref = await api('GET', '/refdata');
     closeSidePanel();                                              // KW-81: a supplier's record opened beside this window goes with it
     toast(msg); render();
@@ -7729,7 +7687,7 @@ async function openDelivery(lot) {
     el('h4', { style: 'margin:12px 0 4px' }, 'Documents'), docsHost,
     el('div', { class: 'form-row' }, field('Type', kind), field('Add files', files), el('div', { class: 'field' }, el('label', {}, ' '), upload)),
     el('h4', { style: 'margin:12px 0 4px' }, 'Lots in this delivery'),
-    table(['Lot', 'Item', 'Supplier lot', 'Received', 'Price / unit', 'Received as', 'On the invoice'], d.lots.map(l => [mono(l.lotCode), l.item, l.supplierLot, num(fmt(l.qtyReceived, 2) + ' ' + l.unit),
+    table(['Lot', 'Item', 'Manufacturer lot', 'Received', 'Price / unit', 'Received as', 'On the invoice'], d.lots.map(l => [mono(l.lotCode), l.item, l.supplierLot, lotReceivedCell(l),
       l.unitPrice != null ? '$' + fmt(l.unitPrice, 4) : '—', l.receivedAs || '—', [l.invoiceDescription, l.lineTotal != null ? 'amount ' + fmt(l.lineTotal, 2) : null].filter(Boolean).join(' · ') || '—']),
       [false, false, false, true, true, false, false]),
     d.log.length ? el('details', { class: 'accordion' }, el('summary', {}, 'History (' + d.log.length + ')'), el('div', { class: 'accordion-body' },
@@ -7742,16 +7700,23 @@ async function openDelivery(lot) {
   }, 'Save details', { wide: true });
 }
 function lotStatusBadge(l) {
+  if (l.refusedAtReceipt) return badge('disposed', 'Refused at receipt');          // KW-109: every unit shipped was refused (a zero lot)
   if (l.onHold) return badge('hold', 'On hold');
   if (l.expired) return badge('low', 'Expired');
   if (l.expiringSoon) return badge('low', 'Expires in ' + l.daysToExpiry + ' d');
   return l.qtyRemaining > 0 ? badge('ok', 'In stock') : badge('sold', 'Used up');
 }
+// KW-109: what a lot shows as received -- the accepted quantity, and under it what was shipped and refused at receipt when the delivery was short (a lot refused in full reads 0).
+function lotReceivedCell(l) {
+  const q = v => fmt(v, v % 1 ? 2 : 0);
+  return el('div', { class: 'num' }, q(l.qtyReceived) + ' ' + l.unit,
+    l.qtyRefused > 0 ? el('div', { class: 'help', style: 'color:var(--danger)' }, 'shipped ' + q(l.qtyShipped) + ', ' + q(l.qtyRefused) + ' refused at receipt') : null);
+}
 function lotsTable(items, onTrace) {
-  return table(['Lot', 'Supplier lot', 'Item', 'Supplier', 'Delivery', 'Received', 'Expiry', 'Received qty', 'Left', 'Status', ''],
+  return table(['Lot', 'Manufacturer lot', 'Item', 'Supplier', 'Delivery', 'Received', 'Expiry', 'Received qty', 'Left', 'Status', ''],
     items.map(l => [mono(l.lotCode), el('b', {}, l.supplierLot), l.item + (l.itemNumber ? ' (' + l.itemNumber + ')' : ''), l.supplier || '—',
       [l.invoiceNo ? 'Inv ' + l.invoiceNo : '', l.poNumber ? 'PO ' + l.poNumber : ''].filter(Boolean).join(' · ') || '—', l.receivedDate, l.expiryDate || '—',
-      num(fmt(l.qtyReceived, l.qtyReceived % 1 ? 2 : 0) + ' ' + l.unit), num(fmt(l.qtyRemaining, l.qtyRemaining % 1 ? 2 : 0)), lotStatusBadge(l),
+      lotReceivedCell(l), num(fmt(l.qtyRemaining, l.qtyRemaining % 1 ? 2 : 0)), lotStatusBadge(l),
       rowActions([['Trace', () => onTrace(l)], ['Documents' + (l.docCount ? ' (' + l.docCount + ')' : ''), () => openDelivery(l)]])]), [false, false, false, false, false, false, false, true, true, false, false]);
 }
 async function openItemLots(c) {
@@ -7759,13 +7724,13 @@ async function openItemLots(c) {
   const body = el('div', {});
   body.append(el('div', { class: 'summary-line' }, sl('Item', c.name), sl('On hand', fmt(r.item.onHand, 1) + ' ' + c.unit), sl('In lots', fmt(r.item.onHand - r.untraced, 1) + ' ' + c.unit),
     sl('Not in a lot', fmt(r.untraced, 1) + ' ' + c.unit)));
-  body.append(r.untraced > 0 ? el('div', { class: 'help' }, 'Stock that is on hand but not in a lot was counted or received before lots were recorded; it cannot be traced to a supplier lot. Receive new stock with its lot number to trace it.') : null);
+  body.append(r.untraced > 0 ? el('div', { class: 'help' }, 'Stock that is on hand but not in a lot was counted or received before lots were recorded; it cannot be traced to a manufacturer lot. Receive new stock with its lot number to trace it.') : null);
   body.append(r.lots.length ? lotsTable(r.lots.map(l => l), l => { document.querySelectorAll('.modal-bg').forEach(m => m.remove()); openLotTrace(l.id); })
-    : el('div', { class: 'help' }, 'No lots yet. Use Receive to record a delivery with its supplier lot number.'));
+    : el('div', { class: 'help' }, 'No lots yet. Use Receive to record a delivery with its manufacturer lot number.'));
   modal('Lots of ' + c.name, body, async () => {}, 'Close', { wide: true, noCancel: true });
 }
 async function openLotFinder() {
-  const q = el('input', { placeholder: 'supplier lot, KelpWorks lot, supplier or item', style: 'width:100%' });
+  const q = el('input', { placeholder: 'manufacturer lot, KelpWorks lot, supplier or item', style: 'width:100%' });
   const host = el('div', {});
   const draw = async (expiring) => {
     host.innerHTML = '';
@@ -7785,8 +7750,9 @@ async function openLotTrace(id) {
   const l = d.lot;
   const canEdit = State.user.role === 'admin' || State.user.isQualityManager;
   const body = el('div', {});
-  body.append(el('div', { class: 'summary-line' }, sl('Lot', l.lotCode), sl('Supplier lot', l.supplierLot), sl('Item', l.item), sl('Supplier', l.supplier || '—'),
-    sl('Received', l.receivedDate), sl('Expiry', l.expiryDate || '—'), sl('Left', fmt(l.qtyRemaining, 2) + ' / ' + fmt(l.qtyReceived, 2) + ' ' + l.unit), el('span', {}, 'Status: ', lotStatusBadge(l)),
+  body.append(el('div', { class: 'summary-line' }, sl('Lot', l.lotCode), sl('Manufacturer lot', l.supplierLot), sl('Item', l.item), sl('Supplier', l.supplier || '—'),
+    sl('Received', l.receivedDate), sl('Expiry', l.expiryDate || '—'), sl('Left', fmt(l.qtyRemaining, 2) + ' / ' + fmt(l.qtyReceived, 2) + ' ' + l.unit),
+    l.qtyRefused > 0 ? sl('Shipped / refused at receipt', fmt(l.qtyShipped, 2) + ' / ' + fmt(l.qtyRefused, 2) + ' ' + l.unit) : null, el('span', {}, 'Status: ', lotStatusBadge(l)),
     sl('Received as', l.receivedAs || '—'), sl('Unit cost', l.unitPrice != null ? '$' + fmt(l.unitPrice, 4) + ' / ' + l.unit : '—'),
     sl('Invoice', l.invoiceNo || '—'), sl('PO', l.poNumber || '—'), sl('Order', l.orderNo || '—'), sl('Documents', l.docCount || 0)));
   body.append(el('div', { style: 'margin:4px 0' }, el('button', { type: 'button', class: 'secondary', onclick: () => openDelivery(l) }, 'Delivery & documents')));
@@ -7827,7 +7793,7 @@ async function editLot(l) {
   const approvedList = supplierNames((await api('GET', '/consumables/' + l.consumableId + '/suppliers')).suppliers);
   const sl_ = el('input', { value: l.supplierLot }), sup = supplierSelect(approvedList, l.supplier || '', false), exp = el('input', { type: 'date', value: l.expiryDate || '' }), po = el('input', { value: l.poRef || '' }),
     nt = el('input', { value: l.notes || '' }), reason = el('input', { placeholder: 'e.g. misread the label' });
-  modal('Correct lot details', el('div', {}, el('div', { class: 'form-row' }, field('Supplier lot number', sl_), field('Supplier', sup)),
+  modal('Correct lot details', el('div', {}, el('div', { class: 'form-row' }, field('Manufacturer lot number', sl_), field('Supplier', sup)),
     el('div', { class: 'form-row' }, field('Expiry date', exp), field('PO / reference', po)), field('Notes', nt), field('Reason for the correction (required)', reason)),
     async () => { await api('PUT', '/lots/' + l.id, { supplierLot: sl_.value, supplier: sup.value, expiryDate: exp.value || null, poRef: po.value, notes: nt.value, reason: reason.value });
       toast('Saved'); await lotReload(l.id); }, 'Save');
@@ -7909,7 +7875,7 @@ async function materialsCard(runId) {
       i === x.lots.length - 1 && x.untraced ? badge('low', fmt(x.untraced, 2) + ' no lot') : '']));
   });
   return el('div', { class: 'sign-box' }, el('h4', {}, 'Materials used and their lots'),
-    m.length ? table(['Item', 'Used', 'Supplier lot', 'Supplier', 'Expiry', ''], rows, [false, true, false, false, false, false])
+    m.length ? table(['Item', 'Used', 'Manufacturer lot', 'Supplier', 'Expiry', ''], rows, [false, true, false, false, false, false])
       : el('div', { class: 'help' }, 'No inventory usage is recorded against this run.'),
     el('div', { class: 'help' }, 'Lots are assigned when the stock is used (earliest expiry first). “No lot recorded” means stock was used that was received before lots were recorded.'));
 }
@@ -8585,7 +8551,7 @@ const CALCULATIONS = [
   {
     title: 'Inventory lots: stock left in a lot, and stock not in a lot',
     formula: 'Left in a lot = quantity received − everything assigned to it (assigned when stock is used: not-expired lots first by earliest expiry, no expiry last, expired lots after, never a lot on hold; a refund returns to the lot it came from);  Not in a lot = max(0, item on hand − Σ left in its lots).  Expiring soon = expiry date within the warning period and stock left.',
-    description: 'Lets a recall be traced from a supplier lot to the runs, products and customers it reached. Stock counted or received before lots were recorded is “not in a lot” and cannot be traced to a supplier lot.',
+    description: 'Lets a recall be traced from a manufacturer lot to the runs, products and customers it reached. Stock counted or received before lots were recorded is “not in a lot” and cannot be traced to a manufacturer lot.',
     location: 'Inventory Items → Lots, Find / trace a lot; Product Release → Materials used and their lots',
     settings: ['lot_expiry_warning_days'],
   },
