@@ -4844,7 +4844,8 @@ class PdfBuilder:
 
     def __init__(self, title, footer_left, logo=None, header_right=""):
         self.title, self.footer_left, self.logo, self.header_right = title, footer_left, logo, header_right
-        self.pages = []
+        self.pages, self.page = [], -1                                # page: the one being written (side_by_side goes back to an earlier one)
+        self.left, self.width = self.M, self.W - 2 * self.M           # where headings, notes and tables are drawn: the full width, or one column of side_by_side
         self.y = 0.0
         self.add_page()
 
@@ -4854,7 +4855,7 @@ class PdfBuilder:
         return "%.3f %.3f %.3f" % c
 
     def _emit(self, s):
-        self.pages[-1].append(s)
+        self.pages[self.page].append(s)
 
     def text(self, x, y, s, size=9, bold=False, color=(0, 0, 0), align="l", width=None, italic=False):
         s = _pdf_safe(s)
@@ -4879,10 +4880,22 @@ class PdfBuilder:
 
     # -- pages -- #
     def add_page(self):
-        self.pages.append([])
-        n = len(self.pages)
-        self.y = self.M + (46 if n == 1 else 26)
-        return n
+        self.page += 1
+        if self.page == len(self.pages):                              # else: the block beside this one already made the page
+            self.pages.append([])
+        self.y = self.M + (46 if self.page == 0 else 26)
+        return self.page + 1
+
+    def side_by_side(self, blocks, gap=12.0):
+        """blocks: [(width, draw)]: each draw() starts at the same height in its own column and runs on to the next page by itself; what follows starts below the longest."""
+        start, ends, x = (self.page, self.y), [], self.M
+        for width, draw in blocks:
+            (self.page, self.y), self.left, self.width = start, x, width
+            draw()
+            ends.append((self.page, self.y))
+            x += width + gap
+        self.page, self.y = max(ends)
+        self.left, self.width = self.M, self.W - 2 * self.M
 
     def space(self, h):
         if self.y + h > self.H - self.M - 18:
@@ -4892,14 +4905,14 @@ class PdfBuilder:
     def heading(self, s):
         self.space(72)          # keep a heading together with the start of what follows
         self.y += 8
-        self.text(self.M, self.y + 9, s.upper(), 9.5, True, self.TEAL)
-        self.hline(self.M, self.W - self.M, self.y + 14, self.TEAL, 0.9)
+        self.text(self.left, self.y + 9, s.upper(), 9.5, True, self.TEAL)
+        self.hline(self.left, self.left + self.width, self.y + 14, self.TEAL, 0.9)
         self.y += 22
 
     def note(self, s, size=7.6, color=None, italic=True):
-        for ln in pdf_wrap(s, self.W - 2 * self.M, size):
+        for ln in pdf_wrap(s, self.width, size):
             self.space(size + 4)
-            self.text(self.M, self.y + size, ln, size, False, color or self.GRAY, italic=italic)
+            self.text(self.left, self.y + size, ln, size, False, color or self.GRAY, italic=italic)
             self.y += size + 3
 
     def kv_grid(self, pairs, cols=2, size=8.4):
@@ -4930,21 +4943,21 @@ class PdfBuilder:
                 self.text(x + pad, self.y + 40, sub, ssize, False, self.GRAY)
         self.y += 56
 
-    def table(self, headers, rows, widths, aligns=None, size=7.8, zebra=True, bold_first=False, head_fill=None):
+    def table(self, headers, rows, widths, aligns=None, size=7.8, zebra=True, bold_first=False, head_fill=None, pad=3.2):
         """rows: list of lists; a cell is a string or (string, {'bold':bool,'color':rgb}). Header repeats on a new page."""
         total = sum(widths)
-        scale = (self.W - 2 * self.M) / total
+        scale = self.width / total
         widths = [w * scale for w in widths]
         aligns = aligns or ["l"] * len(widths)
-        pad, lh = 3.2, size + 2.2
+        lh = size + 2.2
 
         def head():
             hsize = size - 0.4
             wrapped = [pdf_wrap(h, w - 2 * pad, hsize, True) for h, w in zip(headers, widths)]
             hh = max(len(x) for x in wrapped) * (hsize + 2.0) + 2 * pad - 1
             self.space(hh + lh + 2 * pad + 14)
-            self.rect(self.M, self.y, sum(widths), hh, fill=head_fill or self.TEAL)
-            x = self.M
+            self.rect(self.left, self.y, sum(widths), hh, fill=head_fill or self.TEAL)
+            x = self.left
             for lines, w, a in zip(wrapped, widths, aligns):
                 for li, ln in enumerate(lines):
                     self.text(x + pad, self.y + pad + hsize - 1.0 + li * (hsize + 2.0), ln, hsize, True, (1, 1, 1), a, w - 2 * pad)
@@ -4963,14 +4976,14 @@ class PdfBuilder:
                 self.add_page()
                 head()
             if fill or (zebra and ri % 2 == 1):
-                self.rect(self.M, self.y, sum(widths), h, fill=fill or (0.965, 0.975, 0.972))
-            x = self.M
+                self.rect(self.left, self.y, sum(widths), h, fill=fill or (0.965, 0.975, 0.972))
+            x = self.left
             for (lines, bold, color), w, a in zip(cells, widths, aligns):
                 for li, ln in enumerate(lines):
                     self.text(x + pad, self.y + pad + size - 1.2 + li * lh, ln, size, bold, color, a, w - 2 * pad)
                 x += w
             self.y += h
-            self.hline(self.M, self.M + sum(widths), self.y, self.LINE, 0.4)
+            self.hline(self.left, self.left + sum(widths), self.y, self.LINE, 0.4)
         self.y += 6
 
     def chip(self, x, y, s, color):
@@ -4982,7 +4995,7 @@ class PdfBuilder:
     # -- output -- #
     def build(self, auto_print=False):
         """The file. auto_print: the viewer shows its print window as soon as the document opens (KW-111)."""
-        n = len(self.pages)
+        n, self.page = len(self.pages), 0
         # per-page header + footer
         for i in range(n):
             cur = self.pages[i]
@@ -20329,7 +20342,7 @@ def ending_balance_report(conn, query):
     units, litres = sum(g[0] for g in groups.values()), round(sum(g[1] for g in groups.values()), 1)
     notes = ["Estimate, not a recorded balance: exact balances start on %s. Worked back from the run, shipment and disposal dates, the unit changes, the release audit trail and"
              " the move log. A change that was never logged is missing." % since] if estimated else ([] if known else [missing])
-    sections.append({"key": "finishedGoods", "title": "Finished goods" + estimate, "available": known, "estimated": estimated,
+    sections.insert(1, {"key": "finishedGoods", "title": "Finished goods" + estimate, "available": known, "estimated": estimated, "beside": True,          # beside Feedstock
                      "columns": [col("SKU", width=34), col("Location", width=24), col("Status", width=16), col("Units", "int", 10), col("Litres", "hundred", 14)],
                      "rows": rows, "levels": levels, "depth": 1, "total": ["Total", None, None, units, litres] if known else None, "notes": notes})
     tiles.append({"label": "Finished goods", "value": report_cell("hundred", litres) + " L" if known else "Not available", "sub": "%s%s units" % (tile_sub, report_cell("int", units)) if known else ""})
@@ -20365,6 +20378,17 @@ def build_report(conn, key, query, user):
     return rep
 
 
+def report_blocks(rep):
+    """The sections in the order they are laid out: a list of lists, each inner list drawn side by side (a section marked `beside` joins the one before it)."""
+    blocks = []
+    for s in rep["sections"]:
+        if s.get("beside") and blocks:
+            blocks[-1].append(s)
+        else:
+            blocks.append([s])
+    return blocks
+
+
 def report_pdf(rep, auto_print=False):
     pdf = PdfBuilder("%s %s" % (rep["title"], rep["asOf"]), "%s  ·  %s  ·  generated %s by %s" % (rep["title"], rep["subtitle"], rep["generatedAt"], rep["generatedBy"] or "KelpWorks"),
                      _pdf_logo(os.path.join(PUBLIC_DIR, "logo.png")), rep["subtitle"])
@@ -20374,27 +20398,51 @@ def report_pdf(rep, auto_print=False):
     pdf.y = 112
     pdf.kpis([(t["label"], t["value"], t["sub"]) for t in rep["tiles"]])
     pdf.note(rep["note"])
-    for s in rep["sections"]:
+    red = lambda v: {"color": pdf.RED} if isinstance(v, (int, float)) and v < 0 else {}
+
+    def table_rows(s):
+        levels, rows = s.get("levels"), []
+        for n, (texts, raw) in enumerate(zip(s["text"], s["rows"])):
+            look = {} if not levels else {"bold": levels[n] < s["depth"], "fill": pdf.TEAL_LIGHT if levels[n] == 0 else None}
+            rows.append([(t or " ", dict(look, **red(v))) for t, v in zip(texts, raw)])
+        if rows and s["totalText"]:
+            rows.append([(t or " ", {"bold": True}) for t in s["totalText"]])
+        return rows
+
+    def fitted(s, size, pad):
+        """The width each column needs so that nothing in it wraps."""
+        return [max([pdf_text_width(_pdf_safe(c["label"]), size, True)] + [pdf_text_width(_pdf_safe(r[i][0]), size, r[i][1].get("bold", False)) for r in table_rows(s)]) + 2 * pad + 0.5
+                for i, c in enumerate(s["columns"])]
+
+    def draw(s, widths=None, **look):
         pdf.heading(s["title"])
-        if s["available"] and s["text"]:
-            red = lambda v: {"color": pdf.RED} if isinstance(v, (int, float)) and v < 0 else {}
-            levels = s.get("levels")
-            rows = []
-            for n, (texts, raw) in enumerate(zip(s["text"], s["rows"])):
-                look = {} if not levels else {"bold": levels[n] < s["depth"], "fill": pdf.TEAL_LIGHT if levels[n] == 0 else None}
-                rows.append([(t or " ", dict(look, **red(v))) for t, v in zip(texts, raw)])
-            if s["totalText"]:
-                rows.append([(t or " ", {"bold": True}) for t in s["totalText"]])
-            pdf.table([c["label"] for c in s["columns"]], rows, [c["width"] for c in s["columns"]], ["l" if c["kind"] == "text" else "r" for c in s["columns"]], zebra=not levels)
+        rows = table_rows(s) if s["available"] else []
+        if rows:
+            pdf.table([c["label"] for c in s["columns"]], rows, widths or [c["width"] for c in s["columns"]], ["l" if c["kind"] == "text" else "r" for c in s["columns"]],
+                      zebra=not s.get("levels"), **look)
         elif s["available"]:
             pdf.note("None.")
         for n in s["notes"]:
             pdf.note(n)
+
+    for block in report_blocks(rep):
+        if len(block) == 1:
+            draw(block[0])
+            continue
+        gap, pad = 12.0, 2.4
+        room = pdf.width - gap * (len(block) - 1)
+        for size in (7.8, 7.4, 7.0, 6.6):                             # the largest type in which every table keeps its names on one line; else the smallest, and long names wrap
+            need = [fitted(s, size, pad) for s in block]
+            if sum(map(sum, need)) <= room:
+                break
+        shrink = min(1.0, room / sum(map(sum, need)))
+        pdf.space(90)                                                 # keep the headings with the start of their tables
+        pdf.side_by_side([(sum(w) * shrink, lambda s=s, w=w: draw(s, w, size=size, pad=pad)) for s, w in zip(block, need)], gap)
     return pdf.build(auto_print)
 
 
 def report_xlsx(rep):
-    """A Summary sheet (the tiles) and one sheet per section, with real numbers."""
+    """A Summary sheet (the tiles) and one sheet per section (sections shown side by side share one), with real numbers."""
     style = {"int": 4, "hundred": 4, "qty": 6, "cost": 11, "money": 12}
     bold = {"int": 14, "hundred": 14, "money": 15}
 
@@ -20414,22 +20462,49 @@ def report_xlsx(rep):
     for t in rep["tiles"]:
         s.row([("t", t["label"], 7), ("t", t["value"], 0), ("t", t["sub"], 8)])
     sheets = [s]
-    for sec in rep["sections"]:
-        cols, n = sec["columns"], len(sec["columns"])
-        s = XlsxSheet(sec["title"].split(",")[0])
-        s.set_widths([max(11, c["width"] * 1.3) for c in cols])
-        s.title(sec["title"], n)
-        s.row([("t", rep["subtitle"], 8)])
-        s.row([("t", c["label"], 3 if c["kind"] == "text" else 9) for c in cols])
+
+    def table_rows(sec):
+        cols = sec["columns"]
+        rows = [[("t", c["label"], 3 if c["kind"] == "text" else 9) for c in cols]]
         for i, (texts, raw) in enumerate(zip(sec["text"], sec["rows"])):
             heading = bool(sec.get("levels")) and sec["levels"][i] < sec["depth"]
-            s.row([("t", t, 7) if heading and c["kind"] == "text" else cell(c["kind"], v, t, bold if heading else {}) for c, t, v in zip(cols, texts, raw)])
+            rows.append([("t", t, 7) if heading and c["kind"] == "text" else cell(c["kind"], v, t, bold if heading else {}) for c, t, v in zip(cols, texts, raw)])
         if sec["total"]:
-            s.row([None if v is None else (("t", v, 7) if i == 0 else cell(cols[i]["kind"], v, "", bold)) for i, v in enumerate(sec["total"])])
+            rows.append([None if v is None else (("t", v, 7) if i == 0 else cell(cols[i]["kind"], v, "", bold)) for i, v in enumerate(sec["total"])])
         elif sec["available"] and not sec["rows"]:
-            s.row([("t", "None.", 8)])
-        for note in sec["notes"]:
-            s.row([("t", note, 8)])
+            rows.append([("t", "None.", 8)])
+        return rows
+
+    for block in report_blocks(rep):
+        if len(block) == 1:
+            sec = block[0]
+            s = XlsxSheet(sec["title"].split(",")[0])
+            s.set_widths([max(11, c["width"] * 1.3) for c in sec["columns"]])
+            s.title(sec["title"], len(sec["columns"]))
+            s.row([("t", rep["subtitle"], 8)])
+            for row in table_rows(sec):
+                s.row(row)
+            for note in sec["notes"]:
+                s.row([("t", note, 8)])
+        else:                                                         # one sheet, the tables side by side with a narrow empty column between them, the notes under both
+            s = XlsxSheet(" + ".join(sec["title"].split(" (")[0] for sec in block))
+            widths, titles, tables = [], [], []
+            for sec in block:
+                n = len(sec["columns"])
+                widths += ([3] if widths else []) + [max([len(sec["columns"][i]["label"])] + [len(t[i]) for t in sec["text"]]) * 1.1 + 3 for i in range(n)]
+                titles += ([None] if titles else []) + [("t", sec["title"], 1)] + [None] * (n - 1)
+                tables.append([row + [None] * (n - len(row)) for row in table_rows(sec)])
+            s.set_widths(widths)
+            s.row(titles)
+            s.row([("t", rep["subtitle"], 8)])
+            for i in range(max(map(len, tables))):
+                line = []
+                for sec, rows in zip(block, tables):
+                    line += ([None] if line else []) + (rows[i] if i < len(rows) else [None] * len(sec["columns"]))
+                s.row(line)
+            for sec in block:
+                for note in sec["notes"]:
+                    s.row([("t", "%s: %s" % (sec["title"], note), 8)])
         sheets.append(s)
     return xlsx_build(sheets)
 

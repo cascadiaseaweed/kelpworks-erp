@@ -8199,22 +8199,25 @@ async function pageReports(v) {
 }
 // One report: its tiles, then a card per section (table, total line, notes). Text comes formatted from the server; a negative number is shown in red.
 function drawReport(host, rep) {
+  const blocks = [];                                                // a section marked `beside` is drawn next to the one before it
+  rep.sections.forEach(s => { if (s.beside && blocks.length) blocks[blocks.length - 1].push(s); else blocks.push([s]); });
+  const card = s => {
+    const numeric = s.columns.map(c => c.kind !== 'text');
+    const rows = s.text.map((r, ri) => r.map((t, i) => (numeric[i] && s.rows[ri][i] < 0 ? el('span', { class: 'report-neg' }, t) : t)));
+    const tbl = s.available && rows.length ? table(s.columns.map(c => c.label), rows, numeric) : null;
+    if (tbl && s.levels) {                                        // nested groups, one column each (species > location > site > status, SKU > location > status): headings bold with subtotals
+      tbl.classList.add('report-tree');
+      tbl.querySelectorAll('tbody tr').forEach((tr, i) => tr.classList.add('lvl-' + s.levels[i], s.levels[i] < s.depth ? 'report-head' : 'report-leaf'));
+    }
+    if (tbl && s.totalText) tbl.querySelector('tbody').append(el('tr', { class: 'report-total' }, ...s.totalText.map((t, i) => el('td', { class: numeric[i] ? 'num' : '' }, t))));
+    return el('div', { class: 'card', 'data-report-section': s.key }, el('h3', {}, s.title),
+      tbl || (s.available ? el('div', { class: 'help' }, 'None.') : null),
+      ...s.notes.map(n => el('div', { class: !s.available || s.estimated ? 'report-missing' : 'help' }, n)));
+  };
   host.replaceChildren(
     el('div', { class: 'muted', style: 'margin-bottom:10px' }, el('b', {}, rep.title + ' · ' + rep.subtitle), ' · ' + rep.note),
     el('div', { class: 'tiles' }, ...rep.tiles.map(t => tile(t.label, t.value, t.sub))),
-    ...rep.sections.map(s => {
-      const numeric = s.columns.map(c => c.kind !== 'text');
-      const rows = s.text.map((r, ri) => r.map((t, i) => (numeric[i] && s.rows[ri][i] < 0 ? el('span', { class: 'report-neg' }, t) : t)));
-      const tbl = s.available && rows.length ? table(s.columns.map(c => c.label), rows, numeric) : null;
-      if (tbl && s.levels) {                                        // nested groups, one column each (species > location > site > status, SKU > location > status): headings bold with subtotals
-        tbl.classList.add('report-tree');
-        tbl.querySelectorAll('tbody tr').forEach((tr, i) => tr.classList.add('lvl-' + s.levels[i], s.levels[i] < s.depth ? 'report-head' : 'report-leaf'));
-      }
-      if (tbl && s.totalText) tbl.querySelector('tbody').append(el('tr', { class: 'report-total' }, ...s.totalText.map((t, i) => el('td', { class: numeric[i] ? 'num' : '' }, t))));
-      return el('div', { class: 'card', 'data-report-section': s.key }, el('h3', {}, s.title),
-        tbl || (s.available ? el('div', { class: 'help' }, 'None.') : null),
-        ...s.notes.map(n => el('div', { class: !s.available || s.estimated ? 'report-missing' : 'help' }, n)));
-    }));
+    ...blocks.map(b => b.length === 1 ? card(b[0]) : el('div', { class: 'report-beside' }, ...b.map(card))));
 }
 
 /* ---------------- Yield & Usage ---------------- */
