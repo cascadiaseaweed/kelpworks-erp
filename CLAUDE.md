@@ -143,6 +143,8 @@ location (adding it, check-in, stock routes, finished-goods moves: 400); given a
   old location text (else the processing site) -- the first time once (`run_once("stock_by_location_kw108")`, a `config_log` line key `kw108_stock`), then quietly at each start; an item created with an opening quantity is placed at once
   (`place_unplaced_stock`). No total moves. The integrity check warns "Stock by location" when a total is not the sum. UI: Inventory Items' "Stock by location" column (`stockLocationsCell`), Receive's "Put away at",
   Adjust's location and Transfer, the ledger's Location column. `consumable_stock` is CLEAR in the clean-backup tool.
+- **One-time lot correction** (`correct_pkg005_lot`, requested by N. Wrana 2026-12-16; tests in `tests/test_pkg005_lot_correction.py`): lot PKG-005-20260410-01 received 75 -> 60, left 0 -> 15, 30 units of stocktake-count use taken back, no
+  stock or ledger movement; each change is a line in `consumable_lot_log`, `receipt_log` and `config_log`. Runs once (`run_once`, in a soft step) and only if the records match exactly; otherwise `config_log` says why it was not applied.
 - **Stock never blocks a run.** Every consumable deduction in a production run (reagents, packaging,
   and Pre-Processing pack-out via `_adjust_container_stock`) just lets `on_hand` go negative (the item shows LOW); nothing raises "Not
   enough ... on hand". **Sample Point defaults** (`_sample_point_defaults`, applied when the description/type is changed, never over a
