@@ -8151,18 +8151,22 @@ function openContainerBulkImport() {
 
 /* ---------------- Reports (KW-111) ---------------- */
 // The tab is a report picker. The server owns the list (GET /api/reports) and every number and its formatting (the screen, Print, PDF, Excel and CSV are drawn
-// from the same answer), so a new report is a builder on the server plus its filters here: REPORT_FILTERS[key](state, changed) -> { node, query() }.
+// from the same answer), so a new report is a builder on the server plus its filters here: REPORT_FILTERS[key](state, changed, options) -> { node, query() } (`options` = the choices the server lists).
 // `state` is kept per report for the session; `changed()` redraws the report.
 const REPORT_FILTERS = {
-  'ending-balance': (st, changed) => {
+  'ending-balance': (st, changed, options) => {
     const now = new Date(), y = now.getFullYear();
     const input = el('input', { type: 'date', id: 'rp_asof', max: todayStr(), value: st.asOf || todayStr(), style: 'width:auto', onchange: () => set(input.value) });
     const set = v => { st.asOf = v || todayStr(); input.value = st.asOf; changed(); };
     const quick = (label, v) => el('button', { type: 'button', class: 'secondary', onclick: () => set(v) }, label);
+    const statuses = (name, label) => [el('label', { style: 'margin:0 4px 0 0' }, label), el('span', { 'data-filter': name },           // every box ticked = every status
+      multiFilterButton(options[name], () => st[name] || [], v => { st[name] = v; }, changed, { allTicked: true }))];
+    const param = name => (st[name] && st[name].length ? '&' + name + '=' + encodeURIComponent(st[name].join(',')) : '');
     return {
-      node: el('div', { class: 'toolbar' }, el('label', { for: 'rp_asof', style: 'margin:0 4px 0 0' }, 'As of'), input,
+      node: el('div', {}, el('div', { class: 'toolbar' }, el('label', { for: 'rp_asof', style: 'margin:0 4px 0 0' }, 'As of'), input,
         quick('Today', todayStr()), quick('End of last month', localDateStr(new Date(y, now.getMonth(), 0))), quick('End of last year', localDateStr(new Date(y - 1, 11, 31)))),
-      query: () => 'asOf=' + encodeURIComponent(input.value),
+        el('div', { class: 'toolbar' }, ...statuses('toteStatus', 'Feedstock status'), ...statuses('fgStatus', 'Finished goods status'))),
+      query: () => 'asOf=' + encodeURIComponent(input.value) + param('toteStatus') + param('fgStatus'),
     };
   },
 };
@@ -8180,7 +8184,7 @@ async function pageReports(v) {
       if (mine === asked) drawReport(host, rep);
     } catch (e) { if (mine === asked) host.replaceChildren(el('div', { class: 'report-neg' }, e.message)); }
   }
-  const filters = REPORT_FILTERS[spec.key](st.filters[spec.key] || (st.filters[spec.key] = {}), draw);
+  const filters = REPORT_FILTERS[spec.key](st.filters[spec.key] || (st.filters[spec.key] = {}), draw, spec.options);
   const picker = selectFrom('', reports.map(r => [r.key, r.title]), () => { st.key = picker.value; render(); }, 'rp_report');
   picker.value = spec.key; picker.style.width = 'auto';
   const url = (format, extra) => '/api/reports/' + spec.key + '/' + format + '?' + filters.query() + (extra || '') + '&token=' + encodeURIComponent(dlToken());
@@ -8199,25 +8203,22 @@ async function pageReports(v) {
 }
 // One report: its tiles, then a card per section (table, total line, notes). Text comes formatted from the server; a negative number is shown in red.
 function drawReport(host, rep) {
-  const blocks = [];                                                // a section marked `beside` is drawn next to the one before it
-  rep.sections.forEach(s => { if (s.beside && blocks.length) blocks[blocks.length - 1].push(s); else blocks.push([s]); });
-  const card = s => {
-    const numeric = s.columns.map(c => c.kind !== 'text');
-    const rows = s.text.map((r, ri) => r.map((t, i) => (numeric[i] && s.rows[ri][i] < 0 ? el('span', { class: 'report-neg' }, t) : t)));
-    const tbl = s.available && rows.length ? table(s.columns.map(c => c.label), rows, numeric) : null;
-    if (tbl && s.levels) {                                        // nested groups, one column each (species > location > site > status, SKU > location > status): headings bold with subtotals
-      tbl.classList.add('report-tree');
-      tbl.querySelectorAll('tbody tr').forEach((tr, i) => tr.classList.add('lvl-' + s.levels[i], s.levels[i] < s.depth ? 'report-head' : 'report-leaf'));
-    }
-    if (tbl && s.totalText) tbl.querySelector('tbody').append(el('tr', { class: 'report-total' }, ...s.totalText.map((t, i) => el('td', { class: numeric[i] ? 'num' : '' }, t))));
-    return el('div', { class: 'card', 'data-report-section': s.key }, el('h3', {}, s.title),
-      tbl || (s.available ? el('div', { class: 'help' }, 'None.') : null),
-      ...s.notes.map(n => el('div', { class: !s.available || s.estimated ? 'report-missing' : 'help' }, n)));
-  };
   host.replaceChildren(
     el('div', { class: 'muted', style: 'margin-bottom:10px' }, el('b', {}, rep.title + ' · ' + rep.subtitle), ' · ' + rep.note),
-    el('div', { class: 'tiles' }, ...rep.tiles.map(t => tile(t.label, t.value, t.sub))),
-    ...blocks.map(b => b.length === 1 ? card(b[0]) : el('div', { class: 'report-beside' }, ...b.map(card))));
+    el('div', { class: 'tiles report-tiles' }, ...rep.tiles.map(t => tile(t.label, t.value, t.sub))),
+    ...rep.sections.map(s => {
+      const numeric = s.columns.map(c => c.kind !== 'text');
+      const rows = s.text.map((r, ri) => r.map((t, i) => (numeric[i] && s.rows[ri][i] < 0 ? el('span', { class: 'report-neg' }, t) : t)));
+      const tbl = s.available && rows.length ? table(s.columns.map(c => c.label), rows, numeric) : null;
+      if (tbl && s.levels) {                                        // nested groups, one column each (species > location > site > status, SKU > location > status): headings bold with subtotals
+        tbl.classList.add('report-tree');
+        tbl.querySelectorAll('tbody tr').forEach((tr, i) => tr.classList.add('lvl-' + s.levels[i], s.levels[i] < s.depth ? 'report-head' : 'report-leaf'));
+      }
+      if (tbl && s.totalText) tbl.querySelector('tbody').append(el('tr', { class: 'report-total' }, ...s.totalText.map((t, i) => el('td', { class: numeric[i] ? 'num' : '' }, t))));
+      return el('div', { class: 'card', 'data-report-section': s.key }, el('h3', {}, s.title),
+        tbl || (s.available ? el('div', { class: 'help' }, 'None.') : null),
+        ...s.notes.map(n => el('div', { class: !s.available || s.estimated ? 'report-missing' : 'help' }, n)));
+    }));
 }
 
 /* ---------------- Yield & Usage ---------------- */
@@ -8965,7 +8966,8 @@ async function openSampleDetails(id) {
 }
 
 // A "pick one or more" filter button (the look of the Feedstock Inventory column filters). `options` = [[value, label]]; nothing ticked = no filter.
-function multiFilterButton(options, get, set, onChange) {
+// opts.allTicked: no filter is shown with every box ticked instead (untick what is not wanted; the last ticked box cannot be unticked).
+function multiFilterButton(options, get, set, onChange, opts = {}) {
   const btn = el('button', { type: 'button', class: 'ms-filter', style: 'max-width:200px' });
   let panel = null;
   const labelOf = v => (options.find(o => o[0] === v) || [v, v])[1];
@@ -8982,13 +8984,18 @@ function multiFilterButton(options, get, set, onChange) {
   function open() {
     if (panel) { close(); return; }
     panel = el('div', { class: 'ms-panel' });
+    const ticked = () => (opts.allTicked && !get().length ? options.map(o => o[0]) : get());
     const fill = () => {
+      const keepOne = () => { if (opts.allTicked) boxes.forEach(b => { b.disabled = b.checked && ticked().length === 1; }); };
+      const boxes = [];
       panel.replaceChildren(el('button', { type: 'button', class: 'ghost ms-clear', onclick: () => { set([]); paint(); fill(); onChange(); } }, 'Show all'),
         ...options.map(([v, text]) => {
-          const cb = el('input', { type: 'checkbox' }); cb.checked = get().includes(v);
-          cb.addEventListener('change', () => { const cur = new Set(get()); cb.checked ? cur.add(v) : cur.delete(v); set([...cur]); paint(); onChange(); });
+          const cb = el('input', { type: 'checkbox' }); cb.checked = ticked().includes(v); boxes.push(cb);
+          cb.addEventListener('change', () => { const cur = new Set(ticked()); cb.checked ? cur.add(v) : cur.delete(v);
+            set(opts.allTicked && cur.size === options.length ? [] : [...cur]); keepOne(); paint(); onChange(); });
           return el('label', {}, cb, ' ' + text);
         }));
+      keepOne();
     };
     fill(); document.body.append(panel);
     const r = btn.getBoundingClientRect();

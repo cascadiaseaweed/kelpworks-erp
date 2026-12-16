@@ -94,7 +94,7 @@ def same_as_live(srv, client):
 
 # ---- the list and the rules of the date ----
 def test_the_tab_lists_its_reports_and_an_unknown_one_is_refused(admin):
-    assert admin.get("/api/reports").json == {"reports": [{"key": "ending-balance", "title": "Ending Balance Report"}]}
+    assert [(r["key"], r["title"]) for r in admin.get("/api/reports").json["reports"]] == [("ending-balance", "Ending Balance Report")]
     assert admin.get("/api/reports/nope").status == 404 and admin.get("/api/reports/nope/pdf").status == 404
     assert admin.get(URL, token="bad").status == 401
 
@@ -250,7 +250,7 @@ def test_a_day_before_the_history_is_marked_as_an_estimate_everywhere(past):
     assert not any("estimate" in x["title"] for x in report(a, DAY1)["sections"])
     citric = next(r for r in rows(rep, "reagents") if r["Item"] == "Citric Acid")
     assert citric["Unit cost"] is not None and any("2026-03-01" in n for n in section(rep, "reagents")["notes"])
-    book = zipfile.ZipFile(io.BytesIO(a.get(URL + "/xlsx?asOf=2026-02-27").body)).read("xl/worksheets/sheet2.xml").decode()
+    book = zipfile.ZipFile(io.BytesIO(a.get(URL + "/xlsx?asOf=2026-02-27").body)).read("xl/workbook.xml").decode()
     for text in (a.get(URL + "/csv?asOf=2026-02-27").text, " ".join(pdf_words(a.get(URL + "/pdf?asOf=2026-02-27").body)).title().replace("Estimate", "estimate"), book):
         assert "Feedstock (estimate)" in text and "Finished Goods (estimate)" in text.replace("goods", "Goods")
 
@@ -462,7 +462,7 @@ def test_pdf_excel_and_csv_hold_the_numbers_of_the_screen(past):
                 if isinstance(v, (int, float)):
                     assert "<v>%s</v>" % K._xlsx_numstr(v) in book
                     assert t in pdf
-    assert len(z.namelist()) and len([n for n in z.namelist() if n.startswith("xl/worksheets/")]) == 5                   # the summary, feedstock + finished goods, packaging, reagents, write-offs
+    assert len(z.namelist()) and len([n for n in z.namelist() if n.startswith("xl/worksheets/")]) == 6
     assert "Page 1 of" in pdf and "CASCADIA SEAWEED" in pdf and "As of 2026-03-20" in pdf and "Generated" in pdf
 
 
@@ -491,56 +491,36 @@ def test_a_long_report_repeats_the_headings_on_every_page():
     assert pages > 1 and words.count("Heading X") == pages and "Page %d of %d" % (pages, pages) in words
 
 
-def beside_report(left, right):
-    def sec(title, n, beside):
-        rows = [["%s %d" % (title, i), i] for i in range(n)]
-        return {"title": title, "available": True, "beside": beside, "columns": [{"label": title + " name", "kind": "text", "width": 30}, {"label": "Qty", "kind": "int", "width": 10}],
-                "rows": rows, "text": [[a, str(b)] for a, b in rows], "levels": [0] * n, "depth": 0, "total": ["Total", 7], "totalText": ["Total", "7"], "notes": ["note of " + title]}
-    last = sec("After", 2, False)
-    return {"title": "T", "subtitle": "S", "asOf": "2026-01-01", "generatedAt": "x", "generatedBy": "y", "note": "n", "tiles": [], "sections": [sec("Left", left, False), sec("Right", right, True), last]}
+def test_the_status_filter_counts_only_the_ticked_statuses_on_screen_and_in_every_export(admin):
+    ids = [t["id"] for t in admin.get("/api/totes").json["totes"] if t["status"] == "in_stock"][:2]
+    assert admin.post("/api/totes/hold", {"ids": ids, "hold": True, "reason": "filter test"}).status == 200
+    whole = report(admin)
+    leaf = lambda rep, key, col: [r for r, lvl in zip(section(rep, key)["rows"], section(rep, key)["levels"]) if lvl == section(rep, key)["depth"] and r[col]]
+    tote = lambda q: admin.get(URL + "?" + q).json
+    seen = {}
+    for status in ("in_stock", "wip", "hold"):
+        seen[status] = section(tote("toteStatus=" + status), "feedstock")["total"][4]
+    assert seen["hold"] >= 2 and sum(seen.values()) == section(whole, "feedstock")["total"][4]
+    both = tote("toteStatus=wip,hold")
+    assert section(both, "feedstock")["total"][4] == seen["wip"] + seen["hold"]
+    assert section(both, "feedstock")["total"][0] == "Total (filtered)" and "only status WIP, Hold" in section(both, "feedstock")["notes"][0]
+    assert both["tiles"][0]["sub"].endswith("filtered") and "filtered" not in both["tiles"][3]["sub"]
+    assert section(both, "finishedGoods") == section(whole, "finishedGoods") and section(both, "packaging") == section(whole, "packaging")          # the other sections do not change
+    everything = tote("toteStatus=in_stock,wip,hold")
+    assert everything["sections"] == whole["sections"] and not everything["fileName"].endswith("filtered")
+    fg = tote("fgStatus=on_hand")
+    assert section(fg, "finishedGoods")["total"][0] == "Total (filtered)" and section(fg, "feedstock") == section(whole, "feedstock")
+    assert admin.get(URL + "?toteStatus=consumed").status == 400
+    csv_text = admin.get(URL + "/csv?toteStatus=hold").body.decode("utf-8-sig")
+    assert "Total (filtered)" in csv_text and "only status Hold" in csv_text
+    res = admin.get(URL + "/pdf?toteStatus=hold")
+    assert "filtered" in res.headers["Content-Disposition"] and "(filtered)" in " ".join(pdf_words(res.body))
+    assert "Total (filtered)" in zipfile.ZipFile(io.BytesIO(admin.get(URL + "/xlsx?toteStatus=hold").body)).read("xl/worksheets/sheet2.xml").decode()
 
 
-def pdf_places(raw):
-    """[{word: (x, y)}] per page."""
-    import zlib
-    return [{t: (float(x), float(y)) for x, y, t in re.findall(r"([\d.]+) ([\d.]+) Td \((.*?)\) Tj", zlib.decompress(raw[m.end():m.end() + int(m.group(1))]).decode("cp1252"))}
-            for m in re.finditer(rb"/Length (\d+) /Filter /FlateDecode >>\nstream\n", raw)]
-
-
-@pytest.mark.parametrize("left,right", [(100, 5), (5, 100), (3, 3)], ids=["left-longer", "right-longer", "short"])
-def test_the_pdf_draws_two_sections_side_by_side_and_each_runs_on_by_itself(left, right):
-    K_tiles = beside_report(left, right)
-    K_tiles["tiles"] = [{"label": "a", "value": "1", "sub": ""}]
-    pages = pdf_places(K.report_pdf(K_tiles))
-    (lx, ly), (rx, ry) = pages[0]["Left 0"], pages[0]["Right 0"]
-    assert ly == ry and rx > lx + 40                                                           # they start at the same height
-    assert len(pages) == (1 if left == right else len(pages)) and all("CASCADIA SEAWEED" in p for p in pages)
-    words = {w for p in pages for w in p}
-    assert {"Left %d" % i for i in range(left)} | {"Right %d" % i for i in range(right)} <= words
-    long, n = ("Left", left) if left > right else ("Right", right)
-    end = next(i for i, p in enumerate(pages) if "%s %d" % (long, n - 1) in p)
-    after = next(i for i, p in enumerate(pages) if "After 0" in p)
-    assert after > end or (after == end and pages[after]["After 0"][1] < pages[end]["%s %d" % (long, n - 1)][1])          # what follows starts below the longer one
-    assert abs(pages[after]["After 0"][0] - lx) < 2                                                   # and has the full width again
-    for p in pages[1:end + 1]:
-        assert long + " name" in p                                                              # headings repeat
-
-
-def test_excel_puts_the_two_tables_on_one_sheet_next_to_each_other():
-    z = zipfile.ZipFile(io.BytesIO(K.report_xlsx(beside_report(2, 4))))
-    assert 'name="Left + Right"' in z.read("xl/workbook.xml").decode()
-    sheet = z.read("xl/worksheets/sheet2.xml").decode()
-    at = dict((t, ref) for ref, t in re.findall(r'<c r="([A-Z]+\d+)"[^>]*><is><t[^>]*>([^<]*)</t>', sheet))
-    assert (at["Left name"], at["Right name"], at["Left 0"], at["Right 0"], at["Right 3"]) == ("A3", "D3", "A4", "D4", "D7")
-    assert at["Left: note of Left"] == "A9" and at["Right: note of Right"] == "A10"             # under both tables
-
-
-def test_finished_goods_is_beside_feedstock(admin):
-    rep = report(admin)
-    assert [s["key"] for s in rep["sections"]] == ["feedstock", "finishedGoods", "packaging", "reagents", "writeOffs"]
-    assert [s["key"] for s in rep["sections"] if s.get("beside")] == ["finishedGoods"]
-    js = open(os.path.join(K.PUBLIC_DIR, "app.js"), encoding="utf-8").read()
-    assert "class: 'report-beside'" in js
+def test_the_list_of_reports_gives_the_status_choices(admin):
+    options = admin.get("/api/reports").json["reports"][0]["options"]
+    assert [v for v, _ in options["toteStatus"]] == ["in_stock", "wip", "hold"] and [v for v, _ in options["fgStatus"]] == ["pending_release", "on_hand", "hold"]
 
 
 def test_running_and_exporting_changes_no_record(srv, admin):

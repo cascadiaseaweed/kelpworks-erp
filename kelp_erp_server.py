@@ -4844,8 +4844,8 @@ class PdfBuilder:
 
     def __init__(self, title, footer_left, logo=None, header_right=""):
         self.title, self.footer_left, self.logo, self.header_right = title, footer_left, logo, header_right
-        self.pages, self.page = [], -1                                # page: the one being written (side_by_side goes back to an earlier one)
-        self.left, self.width = self.M, self.W - 2 * self.M           # where headings, notes and tables are drawn: the full width, or one column of side_by_side
+        self.pages = []
+        self.width = self.W - 2 * self.M          # how wide headings, notes and tables are drawn
         self.y = 0.0
         self.add_page()
 
@@ -4855,7 +4855,7 @@ class PdfBuilder:
         return "%.3f %.3f %.3f" % c
 
     def _emit(self, s):
-        self.pages[self.page].append(s)
+        self.pages[-1].append(s)
 
     def text(self, x, y, s, size=9, bold=False, color=(0, 0, 0), align="l", width=None, italic=False):
         s = _pdf_safe(s)
@@ -4880,22 +4880,10 @@ class PdfBuilder:
 
     # -- pages -- #
     def add_page(self):
-        self.page += 1
-        if self.page == len(self.pages):                              # else: the block beside this one already made the page
-            self.pages.append([])
-        self.y = self.M + (46 if self.page == 0 else 26)
-        return self.page + 1
-
-    def side_by_side(self, blocks, gap=12.0):
-        """blocks: [(width, draw)]: each draw() starts at the same height in its own column and runs on to the next page by itself; what follows starts below the longest."""
-        start, ends, x = (self.page, self.y), [], self.M
-        for width, draw in blocks:
-            (self.page, self.y), self.left, self.width = start, x, width
-            draw()
-            ends.append((self.page, self.y))
-            x += width + gap
-        self.page, self.y = max(ends)
-        self.left, self.width = self.M, self.W - 2 * self.M
+        self.pages.append([])
+        n = len(self.pages)
+        self.y = self.M + (46 if n == 1 else 26)
+        return n
 
     def space(self, h):
         if self.y + h > self.H - self.M - 18:
@@ -4905,14 +4893,14 @@ class PdfBuilder:
     def heading(self, s):
         self.space(72)          # keep a heading together with the start of what follows
         self.y += 8
-        self.text(self.left, self.y + 9, s.upper(), 9.5, True, self.TEAL)
-        self.hline(self.left, self.left + self.width, self.y + 14, self.TEAL, 0.9)
+        self.text(self.M, self.y + 9, s.upper(), 9.5, True, self.TEAL)
+        self.hline(self.M, self.M + self.width, self.y + 14, self.TEAL, 0.9)
         self.y += 22
 
     def note(self, s, size=7.6, color=None, italic=True):
         for ln in pdf_wrap(s, self.width, size):
             self.space(size + 4)
-            self.text(self.left, self.y + size, ln, size, False, color or self.GRAY, italic=italic)
+            self.text(self.M, self.y + size, ln, size, False, color or self.GRAY, italic=italic)
             self.y += size + 3
 
     def kv_grid(self, pairs, cols=2, size=8.4):
@@ -4930,7 +4918,7 @@ class PdfBuilder:
         """cards: [(label, value, sub)]"""
         n = len(cards)
         gap = 6.0 if n > 5 else 8.0
-        cw = (self.W - 2 * self.M - gap * (n - 1)) / n
+        cw = (self.width - gap * (n - 1)) / n
         pad, lsize, vsize, ssize = (6.5, 5.6, 12.5, 6.0) if n > 5 else (9, 6.2, 15, 6.6)
         self.space(54)
         for i, (label, value, sub) in enumerate(cards):
@@ -4943,21 +4931,21 @@ class PdfBuilder:
                 self.text(x + pad, self.y + 40, sub, ssize, False, self.GRAY)
         self.y += 56
 
-    def table(self, headers, rows, widths, aligns=None, size=7.8, zebra=True, bold_first=False, head_fill=None, pad=3.2):
+    def table(self, headers, rows, widths, aligns=None, size=7.8, zebra=True, bold_first=False, head_fill=None):
         """rows: list of lists; a cell is a string or (string, {'bold':bool,'color':rgb}). Header repeats on a new page."""
         total = sum(widths)
         scale = self.width / total
         widths = [w * scale for w in widths]
         aligns = aligns or ["l"] * len(widths)
-        lh = size + 2.2
+        pad, lh = 3.2, size + 2.2
 
         def head():
             hsize = size - 0.4
             wrapped = [pdf_wrap(h, w - 2 * pad, hsize, True) for h, w in zip(headers, widths)]
             hh = max(len(x) for x in wrapped) * (hsize + 2.0) + 2 * pad - 1
             self.space(hh + lh + 2 * pad + 14)
-            self.rect(self.left, self.y, sum(widths), hh, fill=head_fill or self.TEAL)
-            x = self.left
+            self.rect(self.M, self.y, sum(widths), hh, fill=head_fill or self.TEAL)
+            x = self.M
             for lines, w, a in zip(wrapped, widths, aligns):
                 for li, ln in enumerate(lines):
                     self.text(x + pad, self.y + pad + hsize - 1.0 + li * (hsize + 2.0), ln, hsize, True, (1, 1, 1), a, w - 2 * pad)
@@ -4976,14 +4964,14 @@ class PdfBuilder:
                 self.add_page()
                 head()
             if fill or (zebra and ri % 2 == 1):
-                self.rect(self.left, self.y, sum(widths), h, fill=fill or (0.965, 0.975, 0.972))
-            x = self.left
+                self.rect(self.M, self.y, sum(widths), h, fill=fill or (0.965, 0.975, 0.972))
+            x = self.M
             for (lines, bold, color), w, a in zip(cells, widths, aligns):
                 for li, ln in enumerate(lines):
                     self.text(x + pad, self.y + pad + size - 1.2 + li * lh, ln, size, bold, color, a, w - 2 * pad)
                 x += w
             self.y += h
-            self.hline(self.left, self.left + sum(widths), self.y, self.LINE, 0.4)
+            self.hline(self.M, self.M + sum(widths), self.y, self.LINE, 0.4)
         self.y += 6
 
     def chip(self, x, y, s, color):
@@ -4995,7 +4983,7 @@ class PdfBuilder:
     # -- output -- #
     def build(self, auto_print=False):
         """The file. auto_print: the viewer shows its print window as soon as the document opens (KW-111)."""
-        n, self.page = len(self.pages), 0
+        n = len(self.pages)
         # per-page header + footer
         for i in range(n):
             cur = self.pages[i]
@@ -10002,7 +9990,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and seg == ["api", "yield-usage"]:
             return self.route_yield_usage(query, conn)
         if method == "GET" and seg == ["api", "reports"]:
-            return {"reports": [{"key": k, "title": r["title"]} for k, r in REPORTS.items()]}
+            return {"reports": [{"key": k, "title": r["title"], "options": r.get("options", {})} for k, r in REPORTS.items()]}
         if method == "GET" and seg[:2] == ["api", "reports"] and len(seg) == 3:
             return build_report(conn, seg[2], query, user)
         if seg == ["api", "dispose"] and method == "POST":
@@ -20241,6 +20229,16 @@ FG_BALANCE_STATUS = {"pending_release": "Pending release", "on_hand": "On hand",
 WRITE_OFF_TYPES = {"tote": "Tote", "fg": "Finished good", "consumable": "Reagent / packaging"}
 
 
+def status_filter(query, name, statuses):
+    """The statuses ticked for one section (`name=in_stock,hold`): (the set to count, its labels; "" = no filter, also when every status is ticked)."""
+    picked = {s.strip() for s in ",".join(query.get(name, [])).split(",") if s.strip()}
+    if picked - set(statuses):
+        raise ApiError(400, "Unknown status: %s" % ", ".join(sorted(picked - set(statuses))))
+    if not picked or len(picked) == len(statuses):
+        return set(statuses), ""
+    return picked, ", ".join(label for s, label in statuses.items() if s in picked)
+
+
 def ending_balance_report(conn, query):
     """Inventory at the end of one Pacific day. Totes, finished goods and unit costs come from balance_history; packaging and reagents from the stock
     ledger (on hand now minus every line entered later). Before the history began totes and finished goods are an ESTIMATE, and every section, tile and export
@@ -20273,11 +20271,15 @@ def ending_balance_report(conn, query):
     skus = {r["code"]: r["name"] for r in conn.execute("SELECT code, name FROM fg_skus")}
     col = lambda label, kind="text", width=10: {"label": label, "kind": kind, "width": width}
     tiles, sections = [], []
+    tote_statuses, tote_filter = status_filter(query, "toteStatus", TOTE_BALANCE_STATUS)
+    fg_statuses, fg_filter = status_filter(query, "fgStatus", FG_BALANCE_STATUS)
+    only = lambda labels: ["Filtered: only status %s is listed and counted." % labels] if labels and known else []
+    total = lambda labels: "Total (filtered)" if labels else "Total"
 
     # 1) feedstock
     groups, unweighed = {}, 0
     for r in totes_then:
-        if r["status"] not in TOTE_BALANCE_STATUS:
+        if r["status"] not in tote_statuses:
             continue
         key = (blank(species.get(r["species"], r["species"])), blank(r["location"]), blank(sites.get(r["site"], r["site"])), TOTE_BALANCE_STATUS[r["status"]])
         g = groups.setdefault(key, [0, 0.0])
@@ -20286,7 +20288,7 @@ def ending_balance_report(conn, query):
         unweighed += 0 if r["qty"] else 1
     rows, levels = report_tree(groups)
     totes, kg = sum(g[0] for g in groups.values()), round(sum(g[1] for g in groups.values()), 1)
-    notes = [] if known else [missing]
+    notes = only(tote_filter) if known else [missing]
     if estimated:
         notes.append("Estimate, not a recorded balance: exact balances start on %s. Worked back from the received (or harvest), production, pre-processing and disposal dates and the"
                      " move and status logs. Weights are the ones on file on %s. A change that was never logged, and a tote deleted before that date, is missing." % (since, since))
@@ -20296,8 +20298,9 @@ def ending_balance_report(conn, query):
         notes.append("%d tote(s) have no weight recorded: they are counted in Totes and add nothing to the weight." % unweighed)
     sections.append({"key": "feedstock", "title": "Feedstock" + estimate, "available": known, "estimated": estimated,
                      "columns": [col("Species", width=18), col("Location", width=24), col("Site", width=24), col("Status", width=16), col("Totes", "int", 10), col("Weight (kg)", "hundred", 14)],
-                     "rows": rows, "levels": levels, "depth": 2, "total": ["Total", None, None, None, totes, kg] if known else None, "notes": notes})
-    tiles.append({"label": "Feedstock", "value": report_cell("hundred", kg) + " kg" if known else "Not available", "sub": "%s%s totes" % (tile_sub, report_cell("int", totes)) if known else ""})
+                     "rows": rows, "levels": levels, "depth": 2, "total": [total(tote_filter), None, None, None, totes, kg] if known else None, "notes": notes})
+    tiles.append({"label": "Feedstock", "value": report_cell("hundred", kg) + " kg" if known else "Not available",
+                  "sub": "%s%s totes%s" % (tile_sub, report_cell("int", totes), ", filtered" if tote_filter else "") if known else ""})
 
     # 2) + 3) packaging and reagents
     costs = {r["ref_id"]: r["unit_cost"] for r in balances_at(conn, "cost", end)} if recorded else {}
@@ -20332,7 +20335,7 @@ def ending_balance_report(conn, query):
     # 4) finished goods
     groups = {}
     for r in fg_then:
-        if r["status"] not in FG_BALANCE_STATUS or not (r["qty"] or 0) > 0:
+        if r["status"] not in fg_statuses or not (r["qty"] or 0) > 0:
             continue
         name = blank(skus.get(r["sku"], r["sku"])) + (" (no SKU yet)" if r["sku_assigned"] == 0 else "")
         g = groups.setdefault((name, blank(r["location"]), FG_BALANCE_STATUS[r["status"]]), [0.0, 0.0])
@@ -20340,28 +20343,32 @@ def ending_balance_report(conn, query):
         g[1] += r["qty"] * (r["litres_each"] or 0)
     rows, levels = report_tree(groups)
     units, litres = sum(g[0] for g in groups.values()), round(sum(g[1] for g in groups.values()), 1)
-    notes = ["Estimate, not a recorded balance: exact balances start on %s. Worked back from the run, shipment and disposal dates, the unit changes, the release audit trail and"
-             " the move log. A change that was never logged is missing." % since] if estimated else ([] if known else [missing])
-    sections.insert(1, {"key": "finishedGoods", "title": "Finished goods" + estimate, "available": known, "estimated": estimated, "beside": True,          # beside Feedstock
+    notes = only(fg_filter) if known else [missing]
+    if estimated:
+        notes.append("Estimate, not a recorded balance: exact balances start on %s. Worked back from the run, shipment and disposal dates, the unit changes, the release audit trail and"
+                     " the move log. A change that was never logged is missing." % since)
+    sections.append({"key": "finishedGoods", "title": "Finished goods" + estimate, "available": known, "estimated": estimated,
                      "columns": [col("SKU", width=34), col("Location", width=24), col("Status", width=16), col("Units", "int", 10), col("Litres", "hundred", 14)],
-                     "rows": rows, "levels": levels, "depth": 1, "total": ["Total", None, None, units, litres] if known else None, "notes": notes})
-    tiles.append({"label": "Finished goods", "value": report_cell("hundred", litres) + " L" if known else "Not available", "sub": "%s%s units" % (tile_sub, report_cell("int", units)) if known else ""})
+                     "rows": rows, "levels": levels, "depth": 1, "total": [total(fg_filter), None, None, units, litres] if known else None, "notes": notes})
+    tiles.append({"label": "Finished goods", "value": report_cell("hundred", litres) + " L" if known else "Not available",
+                  "sub": "%s%s units%s" % (tile_sub, report_cell("int", units), ", filtered" if fg_filter else "") if known else ""})
 
     # 5) write-offs, year to date, by the date of the disposal
     jan1 = "%04d-01-01" % day.year
     rows = [[r["disposed_date"], WRITE_OFF_TYPES.get(r["entity_type"], r["entity_type"]), r["ref"], r["qty"], r["unit"], r["reason"], r["disposed_by"]] for r in conn.execute(
         "SELECT * FROM disposals WHERE disposed_date>=? AND disposed_date<=? ORDER BY disposed_date DESC, id DESC", (jan1, day.isoformat()))]
     sections.append({"key": "writeOffs", "title": "Write-offs, %s to %s" % (jan1, day.isoformat()), "available": True,
-                     "columns": [col("Date"), col("Type", width=14), col("Item", width=24), col("Quantity", "qty", 9), col("Unit", width=6), col("Reason", width=26), col("By", width=12)],
+                     "columns": [col("Date", width=13), col("Type", width=21), col("Item", width=24), col("Quantity", "qty", 10), col("Unit", width=7), col("Reason", width=22), col("By", width=12)],
                      "rows": rows, "total": None, "notes": []})
-    return {"asOf": day.isoformat(), "subtitle": "As of %s" % day.isoformat(), "fileName": "kelpworks-ending-balance-%s" % day.isoformat(), "tiles": tiles, "sections": sections,
+    return {"asOf": day.isoformat(), "subtitle": "As of %s" % day.isoformat(), "fileName": "kelpworks-ending-balance-%s%s" % (day.isoformat(), "-filtered" if tote_filter or fg_filter else ""), "tiles": tiles, "sections": sections,
             "note": ("Balances as they stand now: the day is not over. " if end > now.isoformat() + "Z" else "Balances at the end of the day (midnight Pacific). ")
             + ("Feedstock and finished goods are ESTIMATES: KelpWorks keeps exact balances from %s. " % since if estimated else "")
             + "A change counts from the day it was entered in KelpWorks%s; write-offs are listed by their disposal date." % (" (an estimate goes by the dates on the records)" if estimated else "")
             + " Kilograms, litres and total values are rounded down to the nearest 100; they are added up before rounding, so a total can be more than its rows."}
 
 
-REPORTS = {"ending-balance": {"title": "Ending Balance Report", "build": ending_balance_report}}
+REPORTS = {"ending-balance": {"title": "Ending Balance Report", "build": ending_balance_report,
+                              "options": {"toteStatus": list(TOTE_BALANCE_STATUS.items()), "fgStatus": list(FG_BALANCE_STATUS.items())}}}          # the choices of its filters
 
 
 def build_report(conn, key, query, user):
@@ -20378,17 +20385,6 @@ def build_report(conn, key, query, user):
     return rep
 
 
-def report_blocks(rep):
-    """The sections in the order they are laid out: a list of lists, each inner list drawn side by side (a section marked `beside` joins the one before it)."""
-    blocks = []
-    for s in rep["sections"]:
-        if s.get("beside") and blocks:
-            blocks[-1].append(s)
-        else:
-            blocks.append([s])
-    return blocks
-
-
 def report_pdf(rep, auto_print=False):
     pdf = PdfBuilder("%s %s" % (rep["title"], rep["asOf"]), "%s  ·  %s  ·  generated %s by %s" % (rep["title"], rep["subtitle"], rep["generatedAt"], rep["generatedBy"] or "KelpWorks"),
                      _pdf_logo(os.path.join(PUBLIC_DIR, "logo.png")), rep["subtitle"])
@@ -20396,53 +20392,30 @@ def report_pdf(rep, auto_print=False):
     pdf.text(pdf.M, 102, rep["subtitle"], 11, True, (0.15, 0.15, 0.15))
     pdf.text(pdf.M, 102, "Generated %s by %s" % (rep["generatedAt"], rep["generatedBy"] or "KelpWorks"), 8, False, pdf.GRAY, "r", pdf.W - 2 * pdf.M)
     pdf.y = 112
+    pdf.width = 465.0                             # a little narrower than the page, like the cards on screen: a row is easier to follow across
     pdf.kpis([(t["label"], t["value"], t["sub"]) for t in rep["tiles"]])
     pdf.note(rep["note"])
-    red = lambda v: {"color": pdf.RED} if isinstance(v, (int, float)) and v < 0 else {}
-
-    def table_rows(s):
-        levels, rows = s.get("levels"), []
-        for n, (texts, raw) in enumerate(zip(s["text"], s["rows"])):
-            look = {} if not levels else {"bold": levels[n] < s["depth"], "fill": pdf.TEAL_LIGHT if levels[n] == 0 else None}
-            rows.append([(t or " ", dict(look, **red(v))) for t, v in zip(texts, raw)])
-        if rows and s["totalText"]:
-            rows.append([(t or " ", {"bold": True}) for t in s["totalText"]])
-        return rows
-
-    def fitted(s, size, pad):
-        """The width each column needs so that nothing in it wraps."""
-        return [max([pdf_text_width(_pdf_safe(c["label"]), size, True)] + [pdf_text_width(_pdf_safe(r[i][0]), size, r[i][1].get("bold", False)) for r in table_rows(s)]) + 2 * pad + 0.5
-                for i, c in enumerate(s["columns"])]
-
-    def draw(s, widths=None, **look):
+    for s in rep["sections"]:
         pdf.heading(s["title"])
-        rows = table_rows(s) if s["available"] else []
-        if rows:
-            pdf.table([c["label"] for c in s["columns"]], rows, widths or [c["width"] for c in s["columns"]], ["l" if c["kind"] == "text" else "r" for c in s["columns"]],
-                      zebra=not s.get("levels"), **look)
+        if s["available"] and s["text"]:
+            red = lambda v: {"color": pdf.RED} if isinstance(v, (int, float)) and v < 0 else {}
+            levels = s.get("levels")
+            rows = []
+            for n, (texts, raw) in enumerate(zip(s["text"], s["rows"])):
+                look = {} if not levels else {"bold": levels[n] < s["depth"], "fill": pdf.TEAL_LIGHT if levels[n] == 0 else None}
+                rows.append([(t or " ", dict(look, **red(v))) for t, v in zip(texts, raw)])
+            if s["totalText"]:
+                rows.append([(t or " ", {"bold": True}) for t in s["totalText"]])
+            pdf.table([c["label"] for c in s["columns"]], rows, [c["width"] for c in s["columns"]], ["l" if c["kind"] == "text" else "r" for c in s["columns"]], zebra=not levels)
         elif s["available"]:
             pdf.note("None.")
         for n in s["notes"]:
             pdf.note(n)
-
-    for block in report_blocks(rep):
-        if len(block) == 1:
-            draw(block[0])
-            continue
-        gap, pad = 12.0, 2.4
-        room = pdf.width - gap * (len(block) - 1)
-        for size in (7.8, 7.4, 7.0, 6.6):                             # the largest type in which every table keeps its names on one line; else the smallest, and long names wrap
-            need = [fitted(s, size, pad) for s in block]
-            if sum(map(sum, need)) <= room:
-                break
-        shrink = min(1.0, room / sum(map(sum, need)))
-        pdf.space(90)                                                 # keep the headings with the start of their tables
-        pdf.side_by_side([(sum(w) * shrink, lambda s=s, w=w: draw(s, w, size=size, pad=pad)) for s, w in zip(block, need)], gap)
     return pdf.build(auto_print)
 
 
 def report_xlsx(rep):
-    """A Summary sheet (the tiles) and one sheet per section (sections shown side by side share one), with real numbers."""
+    """A Summary sheet (the tiles) and one sheet per section, with real numbers."""
     style = {"int": 4, "hundred": 4, "qty": 6, "cost": 11, "money": 12}
     bold = {"int": 14, "hundred": 14, "money": 15}
 
@@ -20462,49 +20435,22 @@ def report_xlsx(rep):
     for t in rep["tiles"]:
         s.row([("t", t["label"], 7), ("t", t["value"], 0), ("t", t["sub"], 8)])
     sheets = [s]
-
-    def table_rows(sec):
-        cols = sec["columns"]
-        rows = [[("t", c["label"], 3 if c["kind"] == "text" else 9) for c in cols]]
+    for sec in rep["sections"]:
+        cols, n = sec["columns"], len(sec["columns"])
+        s = XlsxSheet(sec["title"].split(",")[0])
+        s.set_widths([max(11, c["width"] * 1.1) for c in cols])
+        s.title(sec["title"], n)
+        s.row([("t", rep["subtitle"], 8)])
+        s.row([("t", c["label"], 3 if c["kind"] == "text" else 9) for c in cols])
         for i, (texts, raw) in enumerate(zip(sec["text"], sec["rows"])):
             heading = bool(sec.get("levels")) and sec["levels"][i] < sec["depth"]
-            rows.append([("t", t, 7) if heading and c["kind"] == "text" else cell(c["kind"], v, t, bold if heading else {}) for c, t, v in zip(cols, texts, raw)])
+            s.row([("t", t, 7) if heading and c["kind"] == "text" else cell(c["kind"], v, t, bold if heading else {}) for c, t, v in zip(cols, texts, raw)])
         if sec["total"]:
-            rows.append([None if v is None else (("t", v, 7) if i == 0 else cell(cols[i]["kind"], v, "", bold)) for i, v in enumerate(sec["total"])])
+            s.row([None if v is None else (("t", v, 7) if i == 0 else cell(cols[i]["kind"], v, "", bold)) for i, v in enumerate(sec["total"])])
         elif sec["available"] and not sec["rows"]:
-            rows.append([("t", "None.", 8)])
-        return rows
-
-    for block in report_blocks(rep):
-        if len(block) == 1:
-            sec = block[0]
-            s = XlsxSheet(sec["title"].split(",")[0])
-            s.set_widths([max(11, c["width"] * 1.3) for c in sec["columns"]])
-            s.title(sec["title"], len(sec["columns"]))
-            s.row([("t", rep["subtitle"], 8)])
-            for row in table_rows(sec):
-                s.row(row)
-            for note in sec["notes"]:
-                s.row([("t", note, 8)])
-        else:                                                         # one sheet, the tables side by side with a narrow empty column between them, the notes under both
-            s = XlsxSheet(" + ".join(sec["title"].split(" (")[0] for sec in block))
-            widths, titles, tables = [], [], []
-            for sec in block:
-                n = len(sec["columns"])
-                widths += ([3] if widths else []) + [max([len(sec["columns"][i]["label"])] + [len(t[i]) for t in sec["text"]]) * 1.1 + 3 for i in range(n)]
-                titles += ([None] if titles else []) + [("t", sec["title"], 1)] + [None] * (n - 1)
-                tables.append([row + [None] * (n - len(row)) for row in table_rows(sec)])
-            s.set_widths(widths)
-            s.row(titles)
-            s.row([("t", rep["subtitle"], 8)])
-            for i in range(max(map(len, tables))):
-                line = []
-                for sec, rows in zip(block, tables):
-                    line += ([None] if line else []) + (rows[i] if i < len(rows) else [None] * len(sec["columns"]))
-                s.row(line)
-            for sec in block:
-                for note in sec["notes"]:
-                    s.row([("t", "%s: %s" % (sec["title"], note), 8)])
+            s.row([("t", "None.", 8)])
+        for note in sec["notes"]:
+            s.row([("t", note, 8)])
         sheets.append(s)
     return xlsx_build(sheets)
 

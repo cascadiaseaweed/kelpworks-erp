@@ -1034,13 +1034,8 @@ html[data-theme="dark"] .modal iframe { color-scheme: light; }
 
 /* KW-111: Reports tab */
 .report-total td { font-weight: 700; border-top: 2px solid var(--line); }
-/* two cards next to each other, each only as wide as its table; long names wrap before the page gets wider; one under the other on a narrow screen */
-.report-beside { display: flex; gap: 14px; align-items: flex-start; }
-.report-beside > .card { flex: 0 1 auto; min-width: 0; padding: 10px; }
-.report-beside th, .report-beside td { padding: 4px 5px; font-size: 12px; }
-.report-beside td:not(.num) { white-space: normal; }
-.report-beside .help, .report-beside .report-missing { width: 0; min-width: 100%; }        /* a long note never widens its card */
-@media (max-width: 960px) { .report-beside { flex-wrap: wrap; } }
+.report-tiles, .card[data-report-section] { max-width: 820px; }        /* a little narrower than the page: a row is easier to follow across */
+.card[data-report-section] th, .card[data-report-section] td { padding: 6px 10px; }
 .report-tree .report-head td { font-weight: 600; }
 .report-tree .report-head.lvl-0 td { background: var(--bg-eef3f2); color: var(--accent-text); font-weight: 700; }
 .report-neg { color: var(--danger); }
