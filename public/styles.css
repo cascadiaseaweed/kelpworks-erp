@@ -1031,3 +1031,8 @@ html[data-theme="dark"] .modal iframe { color-scheme: light; }
 /* KW-108: an item's stock at each location (Inventory Items) */
 .stock-locs { font-size:12px; line-height:1.45; }
 .stock-locs .neg b { color:var(--danger); }
+
+/* KW-111: Reports tab */
+.report-total td { font-weight: 700; border-top: 2px solid var(--line); }
+.report-neg { color: var(--danger); }
+.report-missing { color: var(--muted); font-style: italic; }

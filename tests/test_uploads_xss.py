@@ -145,7 +145,7 @@ def test_the_app_has_no_inline_script_and_the_print_windows_escape_their_data():
         html = f.read()
     assert "window.onload=" not in js and "<script>" not in js                  # the CSP would block them; printing is driven by printWhenReady
     assert not re.search(r"<script(?![^>]*\bsrc=)", html)
-    for needle in ("escHtml(s.notes)", "escHtml(cust.name", "escHtml(lb.lot)", "escHtml(c)}</td>", "escHtml(ln.lot)"):
+    for needle in ("escHtml(s.notes)", "escHtml(cust.name", "escHtml(lb.lot)", "escHtml(ln.lot)"):
         assert needle in js, needle
 
 

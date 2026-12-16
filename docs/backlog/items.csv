@@ -185,4 +185,50 @@ QM-001 impact: likely None (screen only) unless (b) changes the IBC rule; Claude
 2) The IBC approach chosen by Nathan is built; every existing container keeps the same 'counts as an IBC' result, so no run's New IBCs filled changes (a test proves it).
 3) The windows show headed sections, and a reagent shows Product identity while a container shows Container properties (and not the other way round).
 4) All existing validations, logs and permissions behave as before (tests in test_item_identity, test_item_keys, test_container_rename still pass).
-5) Checked in the browser at tablet width, light and dark theme.",Released,N. Wrana,"Decisions N. Wrana 2026-12-14: (a) Manufacturer product code dropped from the Add / Edit item windows, not entered elsewhere for now, stored values kept; (b) the IBC flag stays an administrator-only, logged checkbox under Container properties, reworded to say it counts in a run's New IBCs filled; no data change. Plan approved 2026-12-14: headed sections by kind (General, Product identity / Container properties, Approved suppliers, History). Branch updates/kw-110-item-window.",Y,158,2026-12-14,,,,2026-12-14,Claude Code,"None - screen layout and wording of the item windows only; no rule, record, log or stored value changes"
+5) Checked in the browser at tablet width, light and dark theme.",Released,N. Wrana,"Decisions N. Wrana 2026-12-14: (a) Manufacturer product code dropped from the Add / Edit item windows, not entered elsewhere for now, stored values kept; (b) the IBC flag stays an administrator-only, logged checkbox under Container properties, reworded to say it counts in a run's New IBCs filled; no data change. Plan approved 2026-12-14: headed sections by kind (General, Product identity / Container properties, Approved suppliers, History). Branch updates/kw-110-item-window.",Y,158,2026-12-14,N. Wrana,2026-12-13,,2026-12-14,Claude Code,"None - screen layout and wording of the item windows only; no rule, record, log or stored value changes"
+KW-111,Reports,Reports tab: Ending Balance Report,Reporting & analytics,Reports / QC charts; Labels / printing,"Replace the content of the Reports tab with a report list and one new report, the Ending Balance Report: the inventory held at the end of a date the user enters.
+
+a) Reports tab structure. The tab lets the user choose a report, then shows that report's own filters, Export button and content. Ending Balance Report is the first and only report for now. More reports will follow (for example production between two dates), so adding one must not need a redesign of the tab or change an existing report.
+
+b) Date. One ""As of"" date, default today, not in the future, with quick picks Today, End of last month and End of last year. It replaces the From / To filters and the This month / Last month / Year to date buttons on this report. All quantities are the balance at the end of that day.
+
+c) Feedstock: totes and kg, grouped by site, species, location, stabilization method and status (In stock, WIP, Hold), with a section total. Consumed and disposed totes are not inventory and are left out.
+
+d) Packaging: one line per item with on hand, unit, unit cost and total value, with a total value for the section.
+
+e) Reagents: the same columns as Packaging, with a total value. CIP agents are in this section, marked as CIP.
+
+f) Finished goods: units and litres, grouped by SKU, status (Pending release, On hand, Hold) and location, with section totals. Product with no SKU yet shows as ""<product> (no SKU yet)"". Sold and disposed units are left out.
+
+g) Write-offs: the disposal list now on the Reports tab (date, type, item, quantity, reason, by) becomes the last section of this report. It lists write-offs from January 1 of the As of year up to the As of date, and its heading states that range.
+
+h) Value = on hand x unit cost. Example: 120 drums x $45.00 = $5,400.00. An item with no unit cost shows ""No cost"" and no value, and the section says how many items are left out of the total. It is never counted as $0.
+
+i) Export. One Export button with four options: Print, PDF, Excel, CSV. PDF downloads a file. All four hold the same sections and numbers as the screen for the chosen date. Print and PDF share one clean Cascadia template: logo, report title, As of date, date and time generated and by whom, section headings, right-aligned numbers, totals, page numbers, and table headings repeated on each page.
+
+j) Remove everything else now on the Reports tab: activity tiles, feedstock created / consumed, production summary, shipped by customer, reagents received / used, and the by-location tables.","Requested by N. Wrana 2026-12-16. Why: the tab mixes period activity with balances and is hard to read; what is needed is a clean ending balance for a chosen date.
+
+Decisions N. Wrana 2026-12-16: a single As of date instead of a range; the tab organized so later reports are easy to add and find; Print, PDF, Excel and CSV under one Export button; the write-off list added to this report (no other screen listing it was found), covering the year to date: January 1 to the As of date.
+
+Past dates, to resolve in the plan: list what each section can be rebuilt from and where the history falls short, and confirm the approach before building. Known so far: packaging and reagent stock can be worked back from the stock ledger; tote status and location changes are in the Feedstock Stability log and move log; finished-goods changes are spread over production, shipments, disposals, moves and the release audit trail. The current report only approximates finished goods on hand (produced less shipped less disposed, by SKU), and its by-location tables always show today. Where a past value cannot be rebuilt, the report must say so and not show today's value as if it were the past one.
+
+Unit cost: no dated cost history was found, so a past date is valued at the item's current unit cost and the report says so.
+
+Assumptions: grouping uses the recorded values, and a blank one shows as ""Not recorded"". Negative stock is shown as it is and flagged.
+
+Must not change: stored records, stock, Yield & Usage, Quality Control charts, Dashboard, Shipping, and the Inventory Items ledger. The read-only transaction ledger that opens from a report row may stay if it fits the As of date. The current Excel download address is used by the sign-in / download-token tests, so those checks must be kept.
+
+Related: KW-108 (stock by location), KW-107 (labels and sample containers are no longer inventory), KW-32 (finished goods with no SKU yet). New calculated values (total value) need a Calculations page entry.
+QM-001 impact (proposed): None - a read-only report; no rule, record or control changes.
+Revised 2026-12-16 (Claude Code): Write-offs section covers the year to date (decision N. Wrana 2026-12-16); scope unchanged",Direct request 2026-12-16,N. Wrana,P2,Eng / QC,Plan mode,"1) The Reports tab shows a choice of reports with Ending Balance Report selected, and none of the old sections listed in (j).
+2) With As of = today, each section total equals the live data: Feedstock Inventory (totes, kg), Inventory Items (on hand) and Finished Goods (units, litres).
+3) Tests with back-dated movements: a tote consumed, moved or put on hold, a receipt, a use, a shipment and a disposal after the As of date do not change that date's balances; the same events on or before the date do.
+4) Feedstock is grouped by site, species, location, stabilization method and status, and finished goods by SKU, status and location; group lines add up to the section total.
+5) Packaging and Reagents show unit cost and total value; an item with no cost shows ""No cost"", is left out of the total and is counted in a note. No missing value is filled with a default.
+6) Anything that cannot be rebuilt for a past date is stated on the screen and in every export.
+7) The Write-offs section lists the disposals in its stated range with date, type, item, quantity, reason and by.
+8) One Export button offers Print, PDF, Excel and CSV. For the same date all four match the screen's numbers.
+9) Print and PDF use the Cascadia template and read well on Letter paper with more than one page: headings repeat and no column is cut off.
+10) A future As of date is refused with a plain message.
+11) Running or exporting the report changes no record.
+12) The report works in the dark theme and at tablet width; the Calculations page lists the total value calculation.",In progress,N. Wrana,"Plan approved N. Wrana 2026-12-16: balance history kept from release day (totes, finished goods, unit cost); earlier dates show packaging, reagents and write-offs only, feedstock and finished goods say not available; entries count from the day they were entered, day ends midnight Pacific. Branch updates/kw-111-ending-balance-report.",Y,,,,,,2026-12-16,Claude Code,

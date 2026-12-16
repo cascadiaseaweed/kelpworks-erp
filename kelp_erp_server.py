@@ -1079,6 +1079,29 @@ CREATE TABLE IF NOT EXISTS consumable_txns (
     created_at    TEXT NOT NULL
 );
 
+-- KW-111: what every tote, finished-goods lot and item unit cost was, and since when. One row per change, written ONLY by the bh_* triggers
+-- (ensure_balance_history) so no screen or route can forget it; append-only. The balance at the end of a day = each record's newest row up to that moment.
+-- kind: 'tote' (qty = average weight, kg) | 'fg' (qty = units) | 'cost' (an inventory item's unit cost) | 'start' (one row: when the history began).
+-- `at` is when the change was ENTERED (UTC). gone = 1: the record was deleted. ref_id carries no foreign key on purpose (the row outlives the record).
+CREATE TABLE IF NOT EXISTS balance_history (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind          TEXT NOT NULL,
+    ref_id        INTEGER NOT NULL,
+    at            TEXT NOT NULL,
+    gone          INTEGER NOT NULL DEFAULT 0,
+    site          TEXT,
+    species       TEXT,
+    stabilization TEXT,
+    sku           TEXT,
+    sku_assigned  INTEGER,
+    location      TEXT,
+    status        TEXT,
+    qty           REAL,
+    litres_each   REAL,
+    unit_cost     REAL
+);
+CREATE INDEX IF NOT EXISTS idx_balance_history_ref ON balance_history(kind, ref_id, id);
+
 -- KW-89: every rename of an inventory item (append-only). It is the log of the change AND the list of names an item used to have (they cannot be given to another item).
 CREATE TABLE IF NOT EXISTS consumable_name_history (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2357,6 +2380,41 @@ def ensure_constraints(conn):
                  "BEGIN SELECT RAISE(ABORT, 'Not allowed: finished-goods units cannot be negative'); END")
 
 
+# KW-111: which columns of which table the balance history follows: kind -> (table, {balance_history column: source column})
+BALANCE_SOURCES = {
+    "tote": ("tote_lots", {"site": "site_code", "species": "species_code", "stabilization": "stabilization_method", "location": "location",
+                           "status": "status", "qty": "avg_weight_kg"}),
+    "fg": ("fg_lots", {"sku": "sku_code", "sku_assigned": "sku_assigned", "location": "location", "status": "status", "qty": "qty",
+                       "litres_each": "litres_each"}),
+    "cost": ("consumables", {"unit_cost": "cost_per_unit"}),
+}
+
+
+def ensure_balance_history(conn):
+    """KW-111: the triggers that write balance_history, and its starting point. The triggers are recreated at every start (so a changed definition takes
+    effect). A record whose newest row is not what the record holds now gets one: that is every record the first time (the history begins then), and later
+    only what was changed while the triggers were not there (an older release running, a table rebuilt by a migration)."""
+    now = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
+    if not conn.execute("SELECT 1 FROM balance_history WHERE kind='start'").fetchone():
+        conn.execute("INSERT INTO balance_history (kind, ref_id, at) VALUES ('start', 0, %s)" % now)
+    for kind, (table, cols) in BALANCE_SOURCES.items():
+        names, source = ", ".join(cols), list(cols.values())
+        insert = "INSERT INTO balance_history (kind, ref_id, at, %s) VALUES ('%s', NEW.id, %s, %s);" % (names, kind, now, ", ".join("NEW." + c for c in source))
+        for what in ("ins", "upd", "del"):
+            conn.execute("DROP TRIGGER IF EXISTS bh_%s_%s" % (kind, what))
+        conn.execute("CREATE TRIGGER bh_%s_ins AFTER INSERT ON %s BEGIN %s END" % (kind, table, insert))
+        conn.execute("CREATE TRIGGER bh_%s_upd AFTER UPDATE ON %s WHEN %s BEGIN %s END" % (
+            kind, table, " OR ".join("NEW.%s IS NOT OLD.%s" % (c, c) for c in source), insert))
+        conn.execute("CREATE TRIGGER bh_%s_del AFTER DELETE ON %s BEGIN INSERT INTO balance_history (kind, ref_id, at, gone) VALUES ('%s', OLD.id, %s, 1); END"
+                     % (kind, table, kind, now))
+        newest = "SELECT MAX(id) FROM balance_history WHERE kind='%s' GROUP BY ref_id" % kind
+        conn.execute("INSERT INTO balance_history (kind, ref_id, at, %s) SELECT '%s', s.id, %s, %s FROM %s s LEFT JOIN (SELECT * FROM balance_history WHERE id IN (%s)) h"
+                     " ON h.ref_id=s.id WHERE h.id IS NULL OR h.gone=1 OR %s ORDER BY s.id" % (
+                         names, kind, now, ", ".join("s." + c for c in source), table, newest, " OR ".join("h.%s IS NOT s.%s" % p for p in cols.items())))
+        conn.execute("INSERT INTO balance_history (kind, ref_id, at, gone) SELECT '%s', h.ref_id, %s, 1 FROM balance_history h WHERE h.id IN (%s) AND h.gone=0"
+                     " AND h.ref_id NOT IN (SELECT id FROM %s)" % (kind, now, newest, table))
+
+
 def code_fingerprint():
     """A short fingerprint of the server code: it changes whenever a deploy changes kelp_erp_server.py (and so possibly the migrations)."""
     with open(os.path.abspath(__file__), "rb") as f:
@@ -2605,6 +2663,7 @@ def init_db():
             soft_step(conn, "unique tote numbers", lambda: conn.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_tote_unique_number ON tote_lots(site_code, species_code, checkin_date, tote_number) WHERE preproc_batch_id IS NULL AND tote_number IS NOT NULL"))
             soft_step(conn, "status and quantity guards", lambda: ensure_constraints(conn))
+            soft_step(conn, "balance history", lambda: ensure_balance_history(conn))
             soft_step(conn, "SOP links to places that no longer exist", lambda: conn.execute(
                 "DELETE FROM sop_links WHERE spot NOT IN (%s)" % ",".join("?" * len(SOP_SPOT_KEYS)), tuple(SOP_SPOT_KEYS)))
             soft_step(conn, "re-hash signed production logs", lambda: rebaseline_release_hashes(conn))
@@ -4920,7 +4979,8 @@ class PdfBuilder:
         return w
 
     # -- output -- #
-    def build(self):
+    def build(self, auto_print=False):
+        """The file. auto_print: the viewer shows its print window as soon as the document opens (KW-111)."""
         n = len(self.pages)
         # per-page header + footer
         for i in range(n):
@@ -4942,7 +5002,7 @@ class PdfBuilder:
 
         def put(i, b):
             objs[i] = b if isinstance(b, bytes) else b.encode("latin-1")
-        put(1, "<< /Type /Catalog /Pages 2 0 R >>")
+        put(1, "<< /Type /Catalog /Pages 2 0 R%s >>" % (" /OpenAction << /Type /Action /S /Named /N /Print >>" if auto_print else ""))
         put(3, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding 6 0 R >>")
         put(4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding 6 0 R >>")
         put(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding 6 0 R >>")
@@ -8698,8 +8758,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._download_run_summary(path)
         if path.startswith("/api/production/") and path.endswith("/coa.pdf"):
             return self._download_run_summary(path, "coa")
-        if path == "/api/reports/xlsx":
-            return self._report_xlsx()
+        if path.startswith("/api/reports/") and path.endswith(tuple("/" + f for f in REPORT_FORMATS)):
+            return self._download_report(path)
         if path == "/api/yield-usage/xlsx":
             return self._yield_usage_xlsx()
         if path == "/api/admin/backup":
@@ -8715,26 +8775,26 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_api("GET")
         return self._serve_static(path)
 
-    def _report_xlsx(self):
+    def _download_report(self, path):
+        """/api/reports/<report>/<pdf | xlsx | csv> (KW-111): one report of the Reports tab as a file, with the same filters as its screen. A PDF opens in
+        the browser (Print) unless dl=1."""
         conn = db()
         try:
             qs = parse_qs(urlparse(self.path).query)
+            seg = [x for x in path.split("/") if x]
             try:
-                self._token_user(conn)
+                user = self._token_user(conn)
+                if len(seg) != 4:
+                    raise ApiError(404, "Unknown endpoint")
+                rep = build_report(conn, seg[2], qs, user)
             except ApiError as e:
                 return self._send_json({"error": e.message}, e.status)
-            try:
-                data = self.route_reports(qs, conn)
-            except ApiError as e:
-                return self._send_json({"error": e.message}, e.status)
-            spname = {r["code"]: (r["common"] or r["name"]) for r in conn.execute("SELECT * FROM species")}
-            skname = {r["code"]: r["name"] for r in conn.execute("SELECT * FROM fg_skus")}
-            content = report_workbook(data, spname, skname)
+            ctype, make = REPORT_FORMATS[seg[3]]
+            content = make(rep, True) if seg[3] == "pdf" and qs.get("print", [""])[0] else make(rep)      # print=1: the PDF opens its own print window
             self.send_response(200)
-            self.send_header("Content-Type",
-                             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(content)))
-            self.send_header("Content-Disposition", content_disposition("kelpworks-report-%s_%s.xlsx" % (data["from"], data["to"]), False))
+            self.send_header("Content-Disposition", content_disposition("%s.%s" % (rep["fileName"], seg[3]), seg[3] == "pdf" and not qs.get("dl", [""])[0]))
             self.end_headers()
             self.wfile.write(content)
         except Exception as e:  # pragma: no cover
@@ -9928,9 +9988,9 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and seg == ["api", "yield-usage"]:
             return self.route_yield_usage(query, conn)
         if method == "GET" and seg == ["api", "reports"]:
-            return self.route_reports(query, conn)
-        if method == "GET" and seg == ["api", "ledger"]:
-            return self.ledger(query, conn)
+            return {"reports": [{"key": k, "title": r["title"]} for k, r in REPORTS.items()]}
+        if method == "GET" and seg[:2] == ["api", "reports"] and len(seg) == 3:
+            return build_report(conn, seg[2], query, user)
         if seg == ["api", "dispose"] and method == "POST":
             return self.dispose(conn, user)
         if seg == ["api", "disposals"] and method == "GET":
@@ -19150,123 +19210,6 @@ class Handler(BaseHTTPRequestHandler):
             conn, conn.execute("SELECT * FROM shipments WHERE id=?", (r["id"],)).fetchone(),
             with_lines=True)}
 
-    # ---- reports ---------------------------------------------------------- #
-    # ---- transaction ledger (report drill-down) --------------------------- #
-    def ledger(self, query, conn):
-        dim = query.get("dim", [""])[0]
-        key = query.get("key", [""])[0]
-        frm = query.get("from", [""])[0]
-        to = query.get("to", [""])[0]
-        if not (frm and to):
-            frm, to, _ = month_bounds(today_iso()[:7])
-        if frm > to:
-            frm, to = to, frm
-        txns = []        # each: {date, description, change, balance}
-        opening = 0.0
-        unit = ""
-        title = key
-
-        if dim == "consumable":
-            c = conn.execute("SELECT * FROM consumables WHERE name=? OR id=?",
-                             (key, key if str(key).isdigit() else -1)).fetchone()
-            if not c:
-                raise ApiError(404, "Item not found")
-            title, unit = c["name"], c["unit"]
-            # balance at start of period = current on hand minus everything from `frm` onward
-            after = conn.execute(
-                "SELECT COALESCE(SUM(delta),0) s FROM consumable_txns WHERE consumable_id=? "
-                "AND substr(created_at,1,10)>=?", (c["id"], frm)).fetchone()["s"]
-            opening = round((c["on_hand"] or 0) - (after or 0), 2)
-            rows = conn.execute(
-                "SELECT * FROM consumable_txns WHERE consumable_id=? AND substr(created_at,1,10)>=? "
-                "AND substr(created_at,1,10)<=? ORDER BY created_at, id", (c["id"], frm, to)).fetchall()
-            bal = opening
-            for r in rows:
-                bal = round(bal + (r["delta"] or 0), 2)
-                desc = r["reason"] or "Adjustment"
-                if r["ref"]:
-                    desc += " (" + r["ref"] + ")"
-                txns.append({"date": (r["created_at"] or "")[:10], "description": desc,
-                             "change": r["delta"], "balance": bal})
-
-        elif dim == "species":
-            sp = conn.execute("SELECT * FROM species WHERE code=?", (key,)).fetchone()
-            title = (sp["common"] or sp["name"]) if sp else key
-            unit = "kg"
-            opening = round(conn.execute(
-                "SELECT COALESCE(SUM(t.avg_weight_kg),0) k FROM tote_lots t "
-                "LEFT JOIN production_runs r ON r.id=t.run_id "
-                "WHERE t.species_code=? AND t.checkin_date<? "
-                "AND (t.run_id IS NULL OR r.run_date>=?) "
-                "AND (t.disposed_date IS NULL OR t.disposed_date>=?)",
-                (key, frm, frm, frm)).fetchone()["k"], 1)
-            evs = []
-            for r in conn.execute(
-                    "SELECT checkin_date d, lot_number, avg_weight_kg FROM tote_lots "
-                    "WHERE species_code=? AND checkin_date>=? AND checkin_date<=?",
-                    (key, frm, to)):
-                evs.append((r["d"], "Checked in " + r["lot_number"], r["avg_weight_kg"] or 0))
-            for r in conn.execute(
-                    "SELECT pr.run_date d, t.lot_number, pr.processing_lot, t.avg_weight_kg "
-                    "FROM tote_lots t JOIN production_runs pr ON pr.id=t.run_id "
-                    "WHERE t.species_code=? AND pr.run_date>=? AND pr.run_date<=?",
-                    (key, frm, to)):
-                evs.append((r["d"], "Consumed by " + r["processing_lot"] + " (" + r["lot_number"] + ")",
-                            -(r["avg_weight_kg"] or 0)))
-            for r in conn.execute(
-                    "SELECT disposed_date d, lot_number, avg_weight_kg FROM tote_lots "
-                    "WHERE species_code=? AND disposed_date>=? AND disposed_date<=?",
-                    (key, frm, to)):
-                evs.append((r["d"], "Disposed " + r["lot_number"], -(r["avg_weight_kg"] or 0)))
-            evs.sort(key=lambda e: e[0] or "")
-            bal = opening
-            for d_, desc, chg in evs:
-                bal = round(bal + chg, 1)
-                txns.append({"date": d_, "description": desc, "change": round(chg, 1), "balance": bal})
-
-        elif dim == "sku":
-            sk = conn.execute("SELECT * FROM fg_skus WHERE code=?", (key,)).fetchone()
-            title = sk["name"] if sk else key
-            unit = "L"
-            prod_b = conn.execute("SELECT COALESCE(SUM(output_litres),0) s FROM production_runs "
-                                  "WHERE status='completed' AND sku_code=? AND run_date<?", (key, frm)).fetchone()["s"]
-            ship_b = conn.execute(
-                "SELECT COALESCE(SUM(sl.qty*sl.litres_each),0) s FROM shipment_lines sl "
-                "JOIN shipments s ON s.id=sl.shipment_id WHERE sl.sku_code=? AND s.status!='cancelled' "
-                "AND s.ship_date<?", (key, frm)).fetchone()["s"]
-            disp_b = conn.execute("SELECT COALESCE(SUM(litres),0) s FROM disposals "
-                                  "WHERE entity_type='fg' AND sku_code=? AND disposed_date<?",
-                                  (key, frm)).fetchone()["s"]
-            opening = round((prod_b or 0) - (ship_b or 0) - (disp_b or 0), 1)
-            evs = []
-            for r in conn.execute("SELECT run_date d, processing_lot, output_litres FROM production_runs "
-                                  "WHERE status='completed' AND sku_code=? AND run_date>=? AND run_date<=?",
-                                  (key, frm, to)):
-                evs.append((r["d"], "Produced " + r["processing_lot"], r["output_litres"] or 0))
-            for r in conn.execute(
-                    "SELECT s.ship_date d, s.shipment_no, COALESCE(cu.name,'') cust, "
-                    "SUM(sl.qty*sl.litres_each) litres FROM shipment_lines sl "
-                    "JOIN shipments s ON s.id=sl.shipment_id LEFT JOIN customers cu ON cu.id=s.customer_id "
-                    "WHERE sl.sku_code=? AND s.status!='cancelled' AND s.ship_date>=? AND s.ship_date<=? "
-                    "GROUP BY s.id", (key, frm, to)):
-                evs.append((r["d"], "Shipped " + r["shipment_no"] + (" → " + r["cust"] if r["cust"] else ""),
-                            -(r["litres"] or 0)))
-            for r in conn.execute("SELECT disposed_date d, ref, litres FROM disposals "
-                                  "WHERE entity_type='fg' AND sku_code=? AND disposed_date>=? "
-                                  "AND disposed_date<=?", (key, frm, to)):
-                evs.append((r["d"], "Disposed " + (r["ref"] or ""), -(r["litres"] or 0)))
-            evs.sort(key=lambda e: e[0] or "")
-            bal = opening
-            for d_, desc, chg in evs:
-                bal = round(bal + chg, 1)
-                txns.append({"date": d_, "description": desc, "change": round(chg, 1), "balance": bal})
-        else:
-            raise ApiError(400, "Unknown ledger dimension")
-
-        closing = round(opening + sum(t["change"] or 0 for t in txns), 2)
-        return {"title": title, "unit": unit, "from": frm, "to": to,
-                "opening": opening, "closing": closing, "txns": txns}
-
     # ---- Quality Control charts ------------------------------------------------------ #
     def _qc_can_set_limits(self, user):
         return bool(user and (user["role"] == "admin" or user["is_quality_manager"]))
@@ -19669,179 +19612,6 @@ class Handler(BaseHTTPRequestHandler):
                 "includeExcluded": include_excluded, "excludedCount": sum(1 for r in run_out if r["excluded"]),
                 "groups": groups, "runs": shown}
 
-    def route_reports(self, query, conn):
-        frm = query.get("from", [""])[0]
-        to = query.get("to", [""])[0]
-        month = query.get("month", [""])[0]
-        if frm and to:
-            start, end = frm, to
-        elif month:
-            try:
-                start, end, _next = month_bounds(month)
-            except Exception:
-                raise ApiError(400, "Invalid month (expected YYYY-MM)")
-        else:
-            start, end, _next = month_bounds(today_iso()[:7])
-        if start > end:
-            start, end = end, start
-        asof = query.get("asof", [end])[0]   # point-in-time = end of the period
-
-        def rows(sql, args=()):
-            return conn.execute(sql, args).fetchall()
-
-        # --- Stabilized inventory (totes) ---
-        created = rows(
-            "SELECT species_code sp, COUNT(*) totes, COALESCE(SUM(avg_weight_kg),0) kg "
-            "FROM tote_lots WHERE checkin_date>=? AND checkin_date<=? GROUP BY species_code",
-            (start, end))
-        consumed = rows(
-            "SELECT t.species_code sp, COUNT(*) totes, COALESCE(SUM(t.avg_weight_kg),0) kg "
-            "FROM tote_lots t JOIN production_runs r ON r.id=t.run_id "
-            "WHERE r.run_date>=? AND r.run_date<=? GROUP BY t.species_code", (start, end))
-        onhand_stab = rows(
-            "SELECT t.species_code sp, COUNT(*) totes, COALESCE(SUM(t.avg_weight_kg),0) kg "
-            "FROM tote_lots t LEFT JOIN production_runs r ON r.id=t.run_id "
-            "WHERE t.checkin_date<=? AND (t.run_id IS NULL OR r.run_date>?) "
-            "AND (t.disposed_date IS NULL OR t.disposed_date>?) "
-            "GROUP BY t.species_code", (asof, asof, asof))
-
-        def sp_list(rs):
-            return [{"species": r["sp"], "totes": r["totes"], "kg": round(r["kg"] or 0, 1)} for r in rs]
-
-        def sp_tot(rs):
-            return {"totes": sum(r["totes"] for r in rs), "kg": round(sum(r["kg"] or 0 for r in rs), 1),
-                    "bySpecies": sp_list(rs)}
-
-        # --- Production ---
-        p = conn.execute(
-            "SELECT COUNT(*) runs, COALESCE(SUM(input_kg),0) ik, COALESCE(SUM(output_litres),0) ol, "
-            "COALESCE(SUM(citric_kg),0) ck, COALESCE(SUM(sorbate_kg),0) sk, "
-            "COALESCE(SUM(nabenzoate_kg),0) nk "
-            "FROM production_runs WHERE status='completed' AND run_date>=? AND run_date<=?", (start, end)).fetchone()
-        prod_by_sku = rows(
-            "SELECT sku_code sku, COUNT(*) runs, COALESCE(SUM(output_litres),0) litres "
-            "FROM production_runs WHERE status='completed' AND run_date>=? AND run_date<=? GROUP BY sku_code",
-            (start, end))
-
-        # --- Finished goods produced (by run output) & shipped (dated) ---
-        produced_sku = {r["sku"]: r["litres"] for r in prod_by_sku}
-        shipped = rows(
-            "SELECT COALESCE(c.name,'(no customer)') cust, COALESCE(SUM(sl.qty),0) units, "
-            "COALESCE(SUM(sl.qty*sl.litres_each),0) litres "
-            "FROM shipment_lines sl JOIN shipments s ON s.id=sl.shipment_id "
-            "LEFT JOIN customers c ON c.id=s.customer_id "
-            "WHERE s.status!='cancelled' AND s.ship_date>=? AND s.ship_date<=? GROUP BY c.name "
-            "ORDER BY litres DESC", (start, end))
-        shipped_sku = rows(
-            "SELECT sl.sku_code sku, COALESCE(SUM(sl.qty),0) units, COALESCE(SUM(sl.qty*sl.litres_each),0) litres "
-            "FROM shipment_lines sl JOIN shipments s ON s.id=sl.shipment_id "
-            "WHERE s.status!='cancelled' AND s.ship_date>=? AND s.ship_date<=? GROUP BY sl.sku_code",
-            (start, end))
-
-        # FG on hand as-of = produced(run_date<=asof) - shipped(ship_date<=asof)
-        prod_asof = {r["sku"]: r["litres"] for r in rows(
-            "SELECT sku_code sku, COALESCE(SUM(output_litres),0) litres FROM production_runs "
-            "WHERE status='completed' AND run_date<=? GROUP BY sku_code", (asof,))}
-        ship_asof = {r["sku"]: r["litres"] for r in rows(
-            "SELECT sl.sku_code sku, COALESCE(SUM(sl.qty*sl.litres_each),0) litres "
-            "FROM shipment_lines sl JOIN shipments s ON s.id=sl.shipment_id "
-            "WHERE s.status!='cancelled' AND s.ship_date<=? GROUP BY sl.sku_code", (asof,))}
-        disp_asof = {r["sku"]: r["litres"] for r in rows(
-            "SELECT sku_code sku, COALESCE(SUM(litres),0) litres FROM disposals "
-            "WHERE entity_type='fg' AND disposed_date<=? GROUP BY sku_code", (asof,))}
-        fg_onhand = []
-        for sku in sorted(set(prod_asof) | set(ship_asof) | set(disp_asof)):
-            litres = round((prod_asof.get(sku, 0) or 0) - (ship_asof.get(sku, 0) or 0)
-                           - (disp_asof.get(sku, 0) or 0), 1)
-            fg_onhand.append({"sku": sku, "litres": litres})
-
-        # --- Consumables: in-month receipts/usage + on-hand as-of ---
-        cons_month = rows(
-            "SELECT c.name, c.unit, "
-            "COALESCE(SUM(CASE WHEN t.delta>0 THEN t.delta ELSE 0 END),0) recv, "
-            "COALESCE(SUM(CASE WHEN t.delta<0 THEN -t.delta ELSE 0 END),0) used "
-            "FROM consumables c LEFT JOIN consumable_txns t ON t.consumable_id=c.id "
-            "AND substr(t.created_at,1,10)>=? AND substr(t.created_at,1,10)<=? "
-            "GROUP BY c.id ORDER BY c.name", (start, end))
-        cons_asof = rows(
-            "SELECT c.name, c.unit, c.on_hand - COALESCE("
-            "(SELECT SUM(delta) FROM consumable_txns t WHERE t.consumable_id=c.id "
-            "AND substr(t.created_at,1,10)>?),0) onhand FROM consumables c ORDER BY c.name", (asof,))
-
-        # --- Inventory by location (current on hand) ---
-        loc_stab = rows(
-            "SELECT COALESCE(location,'(unspecified)') loc, COUNT(*) totes, "
-            "COALESCE(SUM(avg_weight_kg),0) kg FROM tote_lots WHERE status='in_stock' "
-            "GROUP BY location ORDER BY kg DESC")
-        loc_fg = rows(
-            "SELECT COALESCE(location,'(unspecified)') loc, COALESCE(SUM(qty),0) units, "
-            "COALESCE(SUM(qty*litres_each),0) litres FROM fg_lots "
-            "WHERE status NOT IN ('sold','disposed') AND qty>0 GROUP BY location ORDER BY litres DESC")
-        loc_cons = rows(                                                     # KW-108: the stock held at each location
-            "SELECT s.location loc, c.name, s.on_hand, c.unit FROM consumable_stock s JOIN consumables c ON c.id=s.consumable_id "
-            "WHERE ABS(s.on_hand) > 1e-9 ORDER BY loc, c.name")
-
-        return {
-            "month": month or start[:7], "from": start, "to": end,
-            "period": _period_label(start, end),
-            "monthStart": start, "monthEnd": end, "asOf": asof,
-            "stabilized": {"created": sp_tot(created), "consumed": sp_tot(consumed),
-                           "onHand": sp_tot(onhand_stab)},
-            "production": {
-                "runs": p["runs"], "inputKg": round(p["ik"] or 0, 1),
-                "outputLitres": round(p["ol"] or 0, 1),
-                "yield": round((p["ol"] / p["ik"]), 3) if p["ik"] else None,
-                "citricKg": round(p["ck"] or 0, 1), "sorbateKg": round(p["sk"] or 0, 1),
-                "nabenzoateKg": round(p["nk"] or 0, 1),
-                "bySku": [{"sku": r["sku"], "runs": r["runs"], "litres": round(r["litres"] or 0, 1)}
-                          for r in prod_by_sku]},
-            "finishedGoods": {
-                "producedBySku": [{"sku": k, "litres": round(v or 0, 1)} for k, v in produced_sku.items()],
-                "producedLitres": round(sum(produced_sku.values()) if produced_sku else 0, 1),
-                "shippedByCustomer": [{"customer": r["cust"], "units": r["units"],
-                                       "litres": round(r["litres"] or 0, 1)} for r in shipped],
-                "shippedBySku": [{"sku": r["sku"], "units": r["units"],
-                                  "litres": round(r["litres"] or 0, 1)} for r in shipped_sku],
-                "shippedLitres": round(sum((r["litres"] or 0) for r in shipped), 1),
-                "onHand": fg_onhand,
-                "onHandLitres": round(sum(x["litres"] for x in fg_onhand), 1)},
-            "consumables": {
-                "inMonth": [{"name": r["name"], "unit": r["unit"], "received": round(r["recv"] or 0, 1),
-                             "used": round(r["used"] or 0, 1)} for r in cons_month],
-                "onHand": [{"name": r["name"], "unit": r["unit"], "onHand": round(r["onhand"] or 0, 1)}
-                           for r in cons_asof]},
-            "disposed": self._disposed_in_month(conn, start, end),
-            "byLocation": {
-                "stabilized": [{"location": r["loc"], "totes": r["totes"], "kg": round(r["kg"] or 0, 1)}
-                               for r in loc_stab],
-                "finishedGoods": [{"location": r["loc"], "units": r["units"],
-                                   "litres": round(r["litres"] or 0, 1)} for r in loc_fg],
-                "consumables": [{"location": r["loc"], "name": r["name"],
-                                 "onHand": round(r["on_hand"] or 0, 1), "unit": r["unit"]}
-                                for r in loc_cons],
-            },
-        }
-
-    def _disposed_in_month(self, conn, start, end):
-        rows = conn.execute(
-            "SELECT entity_type, COUNT(*) n, COALESCE(SUM(qty),0) qty, COALESCE(SUM(litres),0) litres "
-            "FROM disposals WHERE disposed_date>=? AND disposed_date<=? GROUP BY entity_type",
-            (start, end)).fetchall()
-        out = {"totes": 0, "toteKg": 0.0, "fgLots": 0, "fgLitres": 0.0, "consumableEvents": 0}
-        for r in rows:
-            if r["entity_type"] == "tote":
-                out["totes"], out["toteKg"] = r["n"], round(r["qty"] or 0, 1)
-            elif r["entity_type"] == "fg":
-                out["fgLots"], out["fgLitres"] = r["n"], round(r["litres"] or 0, 1)
-            elif r["entity_type"] == "consumable":
-                out["consumableEvents"] = r["n"]
-        out["lines"] = [{"type": r["entity_type"], "ref": r["ref"], "qty": r["qty"], "unit": r["unit"],
-                         "reason": r["reason"], "by": r["disposed_by"], "date": r["disposed_date"]}
-                        for r in conn.execute(
-                            "SELECT * FROM disposals WHERE disposed_date>=? AND disposed_date<=? "
-                            "ORDER BY disposed_date DESC, id DESC", (start, end))]
-        return out
-
     # ---- disposal / write-off -------------------------------------------- #
     def dispose(self, conn, user):
         d = self._body_json()
@@ -19968,33 +19738,6 @@ def numn(v):
     return f if math.isfinite(f) else None
 
 
-def month_bounds(month):
-    """('YYYY-MM') -> (first_day, last_day, first_day_next_month) as ISO date strings."""
-    y, m = int(month[:4]), int(month[5:7])
-    start = datetime.date(y, m, 1)
-    nm = datetime.date(y + (1 if m == 12 else 0), (m % 12) + 1, 1)
-    return start.isoformat(), (nm - datetime.timedelta(days=1)).isoformat(), nm.isoformat()
-
-
-def _period_label(start, end):
-    """Human label for a date range, e.g. 'Jun 1 – Jun 18, 2026'."""
-    try:
-        a = datetime.date.fromisoformat(start)
-        b = datetime.date.fromisoformat(end)
-    except Exception:
-        return "%s - %s" % (start, end)
-    if a == b:
-        return a.strftime("%b %-d, %Y") if os.name != "nt" else a.strftime("%b %#d, %Y")
-    fmt_d = "%b %#d" if os.name == "nt" else "%b %-d"
-    if (a.year, a.month) == (b.year, b.month):
-        left = a.strftime(fmt_d)
-    elif a.year == b.year:
-        left = a.strftime(fmt_d)
-    else:
-        left = a.strftime(fmt_d + ", %Y")
-    return "%s – %s" % (left, b.strftime(fmt_d + ", %Y"))
-
-
 def _fmtval(v):
     """Stringify a value for the edit log (drops trailing .0 on whole numbers)."""
     if v is None:
@@ -20010,14 +19753,16 @@ def _fmtval(v):
 # --------------------------------------------------------------------------- #
 # cellXfs style indices (see STYLES_XML): 0 default, 1 title, 2 section bar,
 # 3 col header, 4 #,##0, 5 #,##0.0, 6 #,##0.000, 7 bold label, 8 grey note,
-# 9 col header (right).
+# 9 col header (right), 10 $#,##0.00, 11 $#,##0.00## (a unit cost keeps up to four decimals).
 STYLES_XML = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
     '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-    '<numFmts count="3">'
+    '<numFmts count="5">'
     '<numFmt numFmtId="164" formatCode="#,##0"/>'
     '<numFmt numFmtId="165" formatCode="#,##0.0"/>'
     '<numFmt numFmtId="166" formatCode="#,##0.000"/>'
+    '<numFmt numFmtId="167" formatCode="&quot;$&quot;#,##0.00"/>'
+    '<numFmt numFmtId="168" formatCode="&quot;$&quot;#,##0.00##"/>'
     '</numFmts>'
     '<fonts count="5">'
     '<font><sz val="11"/><name val="Calibri"/></font>'
@@ -20037,7 +19782,7 @@ STYLES_XML = (
     '<border><left/><right/><top/><bottom style="thin"><color rgb="FF15564F"/></bottom><diagonal/></border>'
     '</borders>'
     '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-    '<cellXfs count="10">'
+    '<cellXfs count="12">'
     '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
     '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
     '<xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>'
@@ -20048,6 +19793,8 @@ STYLES_XML = (
     '<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
     '<xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
     '<xf numFmtId="0" fontId="3" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right"/></xf>'
+    '<xf numFmtId="167" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
+    '<xf numFmtId="168" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
     '</cellXfs>'
     '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
     '</styleSheet>'
@@ -20249,119 +19996,265 @@ def yield_usage_workbook(data):
     return xlsx_build(sheets)
 
 
-def report_workbook(data, spname, skname):
-    """Build a formatted multi-sheet .xlsx from the reports payload."""
-    T = lambda v, s=0: ("t", v, s)
-    N = lambda v, s=4: (("n", v, s) if v is not None else ("t", "—", 0))
-    H = lambda v: ("t", v, 3)
-    HR = lambda v: ("t", v, 9)
-    ml = data.get("period") or data.get("month", "")
-    sheets = []
+# --------------------------------------------------------------------------- #
+# The Reports tab (KW-111). A report is a builder in REPORTS that returns ONE description: summary tiles + sections (columns, rows, total, notes).
+# build_report adds the formatted text of every cell, and the screen, the PDF (also what Print opens), the Excel file and the CSV are all drawn from
+# that same description, so they cannot disagree. A new report = a builder + a REPORTS entry here, and an entry in REPORT_FILTERS (app.js).
+# --------------------------------------------------------------------------- #
+def pacific_offset(utc):
+    """Hours from UTC to Pacific time (the clock KelpWorks shows) at a naive UTC moment. From the system's time-zone data; where there is none (Windows,
+    a slim container) the daylight-saving rule: second Sunday of March 10:00 UTC to first Sunday of November 09:00 UTC."""
+    try:
+        import zoneinfo
+        return int(utc.replace(tzinfo=datetime.timezone.utc).astimezone(zoneinfo.ZoneInfo("America/Vancouver")).utcoffset().total_seconds() // 3600)
+    except Exception:                                                # no time-zone data on this machine
+        def sunday(month, nth):
+            first = datetime.datetime(utc.year, month, 1)
+            return first + datetime.timedelta(days=(6 - first.weekday()) % 7 + 7 * (nth - 1))
+        return -7 if sunday(3, 2) + datetime.timedelta(hours=10) <= utc < sunday(11, 1) + datetime.timedelta(hours=9) else -8
 
-    s = XlsxSheet("Summary"); s.set_widths([38, 16, 10])
-    s.title("Cascadia Seaweed — Manufacturing Report", 3)
-    s.row([T("Period", 7), T(ml)])
-    s.row([T("Inventory on hand as of", 7), T(data["asOf"])])
-    s.section("Key figures", 3)
-    s.row([H("Metric"), HR("Value"), H("Unit")])
-    pr = data["production"]
-    for label, val, unit, st in [
-        ("Stabilized inventory created", data["stabilized"]["created"]["kg"], "kg", 5),
-        ("Stabilized inventory consumed", data["stabilized"]["consumed"]["kg"], "kg", 5),
-        ("LKE produced", pr["outputLitres"], "L", 5),
-        ("LKE shipped", data["finishedGoods"]["shippedLitres"], "L", 5),
-        ("Stabilized on hand (point in time)", data["stabilized"]["onHand"]["kg"], "kg", 5),
-        ("Finished goods on hand (point in time)", data["finishedGoods"]["onHandLitres"], "L", 5),
-        ("Production runs", pr["runs"], "runs", 4),
-        ("Yield", pr["yield"], "L/kg", 6)]:
-        s.row([T(label), N(val, st), T(unit, 8)])
-    sheets.append(s)
 
-    s = XlsxSheet("Stabilized"); s.set_widths([28, 12, 16])
-    s.title("Stabilized Inventory (IBC totes)", 3)
-    def sp_block(title, block):
-        s.section(title, 3)
-        s.row([H("Species"), HR("Totes"), HR("Kg")])
-        for r in block["bySpecies"]:
-            s.row([T(spname.get(r["species"], r["species"])), N(r["totes"]), N(r["kg"], 5)])
-        s.row([T("Total", 7), N(block["totes"]), N(block["kg"], 5)])
-    sp_block("Created in " + ml, data["stabilized"]["created"])
-    sp_block("Consumed into production", data["stabilized"]["consumed"])
-    sp_block("On hand as of " + data["asOf"], data["stabilized"]["onHand"])
-    sheets.append(s)
+def pacific_time(utc):
+    return utc + datetime.timedelta(hours=pacific_offset(utc))
 
-    s = XlsxSheet("Production"); s.set_widths([30, 14, 16])
-    s.title("Production", 3)
-    s.section("Summary (" + ml + ")", 3)
-    for label, val, st in [("Runs", pr["runs"], 4), ("Input (kg)", pr["inputKg"], 5),
-                           ("Output (L)", pr["outputLitres"], 5), ("Yield (L/kg)", pr["yield"], 6),
-                           ("Citric acid (kg)", pr["citricKg"], 5), ("Potassium sorbate (kg)", pr["sorbateKg"], 5),
-                           ("Sodium benzoate (kg)", pr["nabenzoateKg"], 5)]:
-        s.row([T(label, 7), N(val, st)])
-    s.section("By product", 3)
-    s.row([H("SKU"), HR("Runs"), HR("Litres")])
-    for r in pr["bySku"]:
-        s.row([T(skname.get(r["sku"], r["sku"])), N(r["runs"]), N(r["litres"], 5)])
-    sheets.append(s)
 
-    s = XlsxSheet("Finished Goods"); s.set_widths([34, 12, 14])
-    s.title("Finished Goods", 3)
-    fg = data["finishedGoods"]
-    s.section("Produced in " + ml, 3)
-    s.row([H("SKU"), HR("Litres")])
-    for r in fg["producedBySku"]:
-        s.row([T(skname.get(r["sku"], r["sku"])), N(r["litres"], 5)])
-    s.section("Shipped — by customer", 3)
-    s.row([H("Customer"), HR("Units"), HR("Litres")])
-    for r in fg["shippedByCustomer"]:
-        s.row([T(r["customer"]), N(r["units"]), N(r["litres"], 5)])
-    s.section("On hand as of " + data["asOf"], 3)
-    s.row([H("SKU"), HR("Litres")])
-    for r in fg["onHand"]:
-        s.row([T(skname.get(r["sku"], r["sku"])), N(r["litres"], 5)])
-    sheets.append(s)
+def pacific_day_end(day):
+    """The last second of a Pacific calendar day, as a stored timestamp (UTC)."""
+    midnight = datetime.datetime.combine(day + datetime.timedelta(days=1), datetime.time())
+    utc = midnight - datetime.timedelta(hours=pacific_offset(midnight + datetime.timedelta(hours=8)))
+    return (utc - datetime.timedelta(seconds=1)).isoformat() + "Z"
 
-    s = XlsxSheet("Reagents"); s.set_widths([26, 10, 12, 12, 16])
-    s.title("Reagents", 5)
-    s.section("Received / used in " + ml, 5)
-    s.row([H("Item"), H("Unit"), HR("Received"), HR("Used"), HR("On hand " + data["asOf"])])
-    oh = {r["name"]: r["onHand"] for r in data["consumables"]["onHand"]}
-    for r in data["consumables"]["inMonth"]:
-        s.row([T(r["name"]), T(r["unit"]), N(r["received"], 5), N(r["used"], 5), N(oh.get(r["name"]), 5)])
-    sheets.append(s)
 
-    bl = data.get("byLocation") or {}
-    s = XlsxSheet("By Location"); s.set_widths([28, 14, 14])
-    s.title("Inventory by Location — current on hand", 3)
-    s.section("Stabilized totes", 3)
-    s.row([H("Location"), HR("Totes"), HR("Kg")])
-    for r in bl.get("stabilized", []):
-        s.row([T(r["location"]), N(r["totes"]), N(r["kg"], 5)])
-    s.section("Finished goods", 3)
-    s.row([H("Location"), HR("Units"), HR("Litres")])
-    for r in bl.get("finishedGoods", []):
-        s.row([T(r["location"]), N(r["units"]), N(r["litres"], 5)])
-    s.section("Reagents / packaging", 3)
-    s.row([H("Location"), H("Item"), HR("On hand")])
-    for r in bl.get("consumables", []):
-        s.row([T(r["location"]), T(r["name"]), N(r["onHand"], 5)])
-    sheets.append(s)
+def report_cell(kind, v):
+    """One report value as text. kind: text | int | one (one decimal) | qty (up to two decimals) | cost (two to four decimals) | money."""
+    if v is None:
+        return "No cost" if kind == "cost" else ""
+    if kind == "text":
+        return str(v)
+    sign, a = ("-" if v < 0 else ""), abs(float(v))
+    if kind == "int":
+        s = "{:,.0f}".format(a) if a.is_integer() else "{:,.2f}".format(a).rstrip("0").rstrip(".")
+    elif kind == "one":
+        s = "{:,.1f}".format(a)
+    elif kind == "qty":
+        s = "{:,.2f}".format(a).rstrip("0").rstrip(".")
+    elif kind == "cost":
+        whole, dec = "{:,.4f}".format(a).split(".")
+        s = "$" + whole + "." + dec[:2] + dec[2:].rstrip("0")
+    else:
+        s = "$" + "{:,.2f}".format(a)
+    return sign + s
 
-    dz = data.get("disposed") or {}
-    s = XlsxSheet("Disposals"); s.set_widths([12, 12, 26, 10, 8, 40, 16])
-    s.title("Disposed / Written Off — " + ml, 7)
-    s.section("Summary", 7)
-    s.row([T("Totes", 7), N(dz.get("totes", 0)), T("kg", 8), N(dz.get("toteKg", 0), 5)])
-    s.row([T("FG lots", 7), N(dz.get("fgLots", 0)), T("litres", 8), N(dz.get("fgLitres", 0), 5)])
-    s.row([T("Reagent / packaging write-offs", 7), N(dz.get("consumableEvents", 0))])
-    s.section("Detail", 7)
-    s.row([H("Date"), H("Type"), H("Item"), HR("Qty"), H("Unit"), H("Reason"), H("By")])
-    for l in dz.get("lines", []):
-        s.row([T(l["date"]), T(l["type"]), T(l["ref"]), N(l["qty"], 5),
-               T(l["unit"] or ""), T(l["reason"]), T(l["by"] or "")])
-    sheets.append(s)
 
+def balances_at(conn, kind, end):
+    """Every record of a kind as it was at `end`: its newest balance_history row up to then, records deleted by then left out."""
+    return conn.execute("SELECT h.* FROM balance_history h JOIN (SELECT MAX(id) AS id FROM balance_history WHERE kind=? AND at<=? GROUP BY ref_id) n ON n.id=h.id"
+                        " WHERE h.gone=0 ORDER BY h.ref_id", (kind, end)).fetchall()
+
+
+TOTE_BALANCE_STATUS = {"in_stock": "In stock", "wip": "WIP", "hold": "Hold"}                                    # consumed / disposed totes are not inventory
+FG_BALANCE_STATUS = {"pending_release": "Pending release", "on_hand": "On hand", "hold": "Hold"}              # sold / disposed units are not inventory
+WRITE_OFF_TYPES = {"tote": "Tote", "fg": "Finished good", "consumable": "Reagent / packaging"}
+
+
+def ending_balance_report(conn, query):
+    """Inventory at the end of one Pacific day. Totes, finished goods and unit costs come from balance_history; packaging and reagents from the stock
+    ledger (on hand now minus every line entered later). What was not recorded is said, never filled in."""
+    raw = (query.get("asOf", [""])[0] or "").strip()
+    now = utcnow()
+    today = pacific_time(now).date()
+    try:
+        day = datetime.date.fromisoformat(raw) if raw else today
+    except ValueError:
+        raise ApiError(400, "Enter a valid As of date (YYYY-MM-DD)")
+    if day.isoformat() > max(today.isoformat(), today_iso()):
+        raise ApiError(400, "The As of date cannot be in the future", "future_date")
+    if day.year < 2000:
+        raise ApiError(400, "Enter a valid As of date (the year 2000 or later)")
+    end = pacific_day_end(day)
+    start = conn.execute("SELECT at FROM balance_history WHERE kind='start' ORDER BY id LIMIT 1").fetchone()
+    recorded = bool(start) and end >= start["at"]
+    since = pacific_time(datetime.datetime.fromisoformat(start["at"].rstrip("Z"))).date().isoformat() if start else None
+    missing = ("Not available before %s: KelpWorks started keeping this history on that date." % since) if since else "Not available: the balance history has not started."
+    blank = lambda v: (v or "").strip() or "Not recorded"
+    sites = {r["code"]: r["name"] for r in conn.execute("SELECT code, name FROM sites")}
+    species = {r["code"]: (r["common"] or r["name"]) for r in conn.execute("SELECT * FROM species")}
+    skus = {r["code"]: r["name"] for r in conn.execute("SELECT code, name FROM fg_skus")}
+    col = lambda label, kind="text", width=10: {"label": label, "kind": kind, "width": width}
+    tiles, sections = [], []
+
+    # 1) feedstock
+    groups, unweighed = {}, 0
+    for r in (balances_at(conn, "tote", end) if recorded else []):
+        if r["status"] not in TOTE_BALANCE_STATUS:
+            continue
+        key = (blank(sites.get(r["site"], r["site"])), blank(species.get(r["species"], r["species"])), blank(r["location"]), blank(r["stabilization"]), TOTE_BALANCE_STATUS[r["status"]])
+        g = groups.setdefault(key, [0, 0.0])
+        g[0] += 1
+        g[1] += r["qty"] or 0
+        unweighed += 0 if r["qty"] else 1
+    rows = [list(k) + [g[0], round(g[1], 1)] for k, g in sorted(groups.items(), key=lambda x: [s.lower() for s in x[0]])]
+    totes, kg = sum(r[5] for r in rows), round(sum(r[6] for r in rows), 1)
+    sections.append({"key": "feedstock", "title": "Feedstock", "available": recorded,
+                     "columns": [col("Site", width=14), col("Species", width=14), col("Location", width=18), col("Stabilization", width=14), col("Status"), col("Totes", "int", 8), col("Weight (kg)", "one", 11)],
+                     "rows": rows, "total": ["Total", None, None, None, None, totes, kg] if recorded else None,
+                     "notes": [missing] if not recorded else (["%d tote(s) have no weight recorded: they are counted in Totes and add nothing to the weight." % unweighed] if unweighed else [])})
+    tiles.append({"label": "Feedstock", "value": report_cell("one", kg) + " kg" if recorded else "Not available", "sub": "%s totes" % report_cell("int", totes) if recorded else ""})
+
+    # 2) + 3) packaging and reagents
+    costs = {r["ref_id"]: r["unit_cost"] for r in balances_at(conn, "cost", end)} if recorded else {}
+    first_costs = {} if recorded else {r["ref_id"]: r["unit_cost"] for r in conn.execute(
+        "SELECT * FROM balance_history WHERE id IN (SELECT MIN(id) FROM balance_history WHERE kind='cost' GROUP BY ref_id)")}
+    later = {r["cid"]: r["d"] for r in conn.execute("SELECT consumable_id cid, SUM(delta) d FROM consumable_txns WHERE created_at>? GROUP BY consumable_id", (end,))}
+    moved = {r["cid"] for r in conn.execute("SELECT DISTINCT consumable_id cid FROM consumable_txns WHERE created_at<=?", (end,))}
+    parts = {True: [], False: []}
+    for c in conn.execute("SELECT * FROM consumables ORDER BY name COLLATE NOCASE"):
+        on_hand = round((c["on_hand"] or 0) - (later.get(c["id"]) or 0), 6) + 0.0
+        if (c["id"] not in costs) if recorded else (not on_hand and c["id"] not in moved):
+            continue                                                  # the item did not exist yet on that day (or, before the history, never held stock by then)
+        cost = costs.get(c["id"]) if recorded else first_costs.get(c["id"])
+        parts[bool(c["is_container"])].append([c["item_number"], c["name"] + (" (CIP)" if c["is_cip_agent"] else ""), on_hand, c["unit"], cost,
+                                              None if cost is None else round(on_hand * cost, 2)])
+    for key, title, container in (("packaging", "Packaging", True), ("reagents", "Reagents", False)):
+        rows = parts[container]
+        value = round(sum(r[5] for r in rows if r[5] is not None), 2)
+        no_cost, negative = sum(1 for r in rows if r[5] is None), sum(1 for r in rows if r[2] < 0)
+        notes = []
+        if no_cost:
+            notes.append("%d item(s) have no unit cost: they show \"No cost\" and are not in the total value." % no_cost)
+        if negative:
+            notes.append("%d item(s) have negative stock: more was used than was recorded as received. Count them to correct it." % negative)
+        if not recorded and rows:
+            notes.append("Unit costs are the ones on file on %s: earlier costs were not recorded." % since if since else "Unit costs were not recorded.")
+        sections.append({"key": key, "title": title, "available": True,
+                         "columns": [col("Item #"), col("Item", width=34), col("On hand", "qty", 11), col("Unit", width=7), col("Unit cost", "cost", 11), col("Total value", "money", 13)],
+                         "rows": rows, "total": ["Total value", None, None, None, None, value], "notes": notes})
+        tiles.append({"label": title, "value": report_cell("money", value), "sub": "%d items%s" % (len(rows), (", %d with no cost" % no_cost) if no_cost else "")})
+
+    # 4) finished goods
+    groups = {}
+    for r in (balances_at(conn, "fg", end) if recorded else []):
+        if r["status"] not in FG_BALANCE_STATUS or not (r["qty"] or 0) > 0:
+            continue
+        name = blank(skus.get(r["sku"], r["sku"])) + (" (no SKU yet)" if r["sku_assigned"] == 0 else "")
+        g = groups.setdefault((name, FG_BALANCE_STATUS[r["status"]], blank(r["location"])), [0.0, 0.0])
+        g[0] += r["qty"]
+        g[1] += r["qty"] * (r["litres_each"] or 0)
+    rows = [list(k) + [g[0], round(g[1], 1)] for k, g in sorted(groups.items(), key=lambda x: [s.lower() for s in x[0]])]
+    units, litres = sum(r[3] for r in rows), round(sum(r[4] for r in rows), 1)
+    sections.append({"key": "finishedGoods", "title": "Finished goods", "available": recorded,
+                     "columns": [col("SKU", width=32), col("Status", width=14), col("Location", width=20), col("Units", "int", 9), col("Litres", "one", 11)],
+                     "rows": rows, "total": ["Total", None, None, units, litres] if recorded else None, "notes": [] if recorded else [missing]})
+    tiles.append({"label": "Finished goods", "value": report_cell("one", litres) + " L" if recorded else "Not available", "sub": "%s units" % report_cell("int", units) if recorded else ""})
+
+    # 5) write-offs, year to date, by the date of the disposal
+    jan1 = "%04d-01-01" % day.year
+    rows = [[r["disposed_date"], WRITE_OFF_TYPES.get(r["entity_type"], r["entity_type"]), r["ref"], r["qty"], r["unit"], r["reason"], r["disposed_by"]] for r in conn.execute(
+        "SELECT * FROM disposals WHERE disposed_date>=? AND disposed_date<=? ORDER BY disposed_date DESC, id DESC", (jan1, day.isoformat()))]
+    sections.append({"key": "writeOffs", "title": "Write-offs, %s to %s" % (jan1, day.isoformat()), "available": True,
+                     "columns": [col("Date"), col("Type", width=14), col("Item", width=24), col("Quantity", "qty", 9), col("Unit", width=6), col("Reason", width=26), col("By", width=12)],
+                     "rows": rows, "total": None, "notes": []})
+    return {"asOf": day.isoformat(), "subtitle": "As of %s" % day.isoformat(), "fileName": "kelpworks-ending-balance-%s" % day.isoformat(), "tiles": tiles, "sections": sections,
+            "note": ("Balances as they stand now: the day is not over. " if end > now.isoformat() + "Z" else "Balances at the end of the day (midnight Pacific). ")
+            + "A change counts from the day it was entered in KelpWorks; write-offs are listed by their disposal date."}
+
+
+REPORTS = {"ending-balance": {"title": "Ending Balance Report", "build": ending_balance_report}}
+
+
+def build_report(conn, key, query, user):
+    spec = REPORTS.get(key)
+    if not spec:
+        raise ApiError(404, "Unknown report")
+    rep = spec["build"](conn, query)
+    rep.update(key=key, title=spec["title"], generatedAt=pacific_time(utcnow()).strftime("%Y-%m-%d %H:%M") + " Pacific", generatedBy=user["name"] if user else None)
+    for s in rep["sections"]:
+        kinds = [c["kind"] for c in s["columns"]]
+        s["text"] = [[report_cell(k, v) for k, v in zip(kinds, row)] for row in s["rows"]]
+        # a total has a label in its first cell and is blank (never "No cost") where nothing is added up
+        s["totalText"] = ["" if v is None else report_cell("text" if i == 0 else kinds[i], v) for i, v in enumerate(s["total"])] if s["total"] else None
+    return rep
+
+
+def report_pdf(rep, auto_print=False):
+    pdf = PdfBuilder("%s %s" % (rep["title"], rep["asOf"]), "%s  ·  %s  ·  generated %s by %s" % (rep["title"], rep["subtitle"], rep["generatedAt"], rep["generatedBy"] or "KelpWorks"),
+                     _pdf_logo(os.path.join(PUBLIC_DIR, "logo.png")), rep["subtitle"])
+    pdf.text(pdf.M, 84, rep["title"], 20, True, pdf.TEAL)
+    pdf.text(pdf.M, 102, rep["subtitle"], 11, True, (0.15, 0.15, 0.15))
+    pdf.text(pdf.M, 102, "Generated %s by %s" % (rep["generatedAt"], rep["generatedBy"] or "KelpWorks"), 8, False, pdf.GRAY, "r", pdf.W - 2 * pdf.M)
+    pdf.y = 112
+    pdf.kpis([(t["label"], t["value"], t["sub"]) for t in rep["tiles"]])
+    pdf.note(rep["note"])
+    for s in rep["sections"]:
+        pdf.heading(s["title"])
+        if s["available"] and s["text"]:
+            red = lambda v: {"color": pdf.RED} if isinstance(v, (int, float)) and v < 0 else {}
+            rows = [[(t, red(v)) if t else " " for t, v in zip(texts, raw)] for texts, raw in zip(s["text"], s["rows"])]
+            if s["totalText"]:
+                rows.append([(t or " ", {"bold": True}) for t in s["totalText"]])
+            pdf.table([c["label"] for c in s["columns"]], rows, [c["width"] for c in s["columns"]], ["l" if c["kind"] == "text" else "r" for c in s["columns"]])
+        elif s["available"]:
+            pdf.note("None.")
+        for n in s["notes"]:
+            pdf.note(n)
+    return pdf.build(auto_print)
+
+
+def report_xlsx(rep):
+    """A Summary sheet (the tiles) and one sheet per section, with real numbers."""
+    style = {"int": 4, "one": 5, "qty": 6, "cost": 11, "money": 10}
+    s = XlsxSheet("Summary")
+    s.set_widths([30, 22, 26])
+    s.title("Cascadia Seaweed — %s" % rep["title"], 3)
+    s.row([("t", rep["subtitle"], 7)])
+    s.row([("t", "Generated %s by %s" % (rep["generatedAt"], rep["generatedBy"] or "KelpWorks"), 8)])
+    s.row([("t", rep["note"], 8)])
+    s.row([])
+    s.row([("t", "Section", 3), ("t", "Balance", 9), ("t", "", 3)])
+    for t in rep["tiles"]:
+        s.row([("t", t["label"], 7), ("t", t["value"], 0), ("t", t["sub"], 8)])
+    sheets = [s]
+    for sec in rep["sections"]:
+        cols, n = sec["columns"], len(sec["columns"])
+        s = XlsxSheet(sec["title"].split(",")[0])
+        s.set_widths([max(11, c["width"] * 1.3) for c in cols])
+        s.title(sec["title"], n)
+        s.row([("t", rep["subtitle"], 8)])
+        s.row([("t", c["label"], 3 if c["kind"] == "text" else 9) for c in cols])
+        for texts, raw in zip(sec["text"], sec["rows"]):
+            s.row([("t", t, 0) if c["kind"] == "text" or v is None else ("n", v, style[c["kind"]]) for c, t, v in zip(cols, texts, raw)])
+        if sec["total"]:
+            s.row([None if v is None else (("t", v, 7) if i == 0 else ("n", v, style[cols[i]["kind"]])) for i, v in enumerate(sec["total"])])
+        elif sec["available"] and not sec["rows"]:
+            s.row([("t", "None.", 8)])
+        for note in sec["notes"]:
+            s.row([("t", note, 8)])
+        sheets.append(s)
     return xlsx_build(sheets)
+
+
+def report_csv(rep):
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\r\n")
+    safe = lambda v: "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t") else ("" if v is None else _fmtval(v))      # text a spreadsheet would run as a formula
+    w.writerow(["Cascadia Seaweed", rep["title"], rep["subtitle"]])
+    w.writerow(["Generated %s by %s" % (rep["generatedAt"], rep["generatedBy"] or "KelpWorks")])
+    w.writerow([rep["note"]])
+    for s in rep["sections"]:
+        w.writerow([])
+        w.writerow([s["title"]])
+        w.writerow([c["label"] for c in s["columns"]])
+        for texts, raw in zip(s["text"], s["rows"]):
+            w.writerow([safe(t if v is None else v) for t, v in zip(texts, raw)])
+        if s["total"]:
+            w.writerow([safe(v) for v in s["total"]])
+        for note in s["notes"]:
+            w.writerow([note])
+    return ("﻿" + buf.getvalue()).encode("utf-8")                 # the mark makes Excel read it as UTF-8
+
+
+REPORT_FORMATS = {"pdf": ("application/pdf", report_pdf), "csv": ("text/csv; charset=utf-8", report_csv),
+                  "xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", report_xlsx)}
 
 
 # --------------------------------------------------------------------------- #

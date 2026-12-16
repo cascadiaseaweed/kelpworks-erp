@@ -97,7 +97,7 @@ def test_5_the_card_keeps_three_buttons_and_the_rest_are_under_a_more_menu():
     for gone in ("'🧫 Lab results'", "'Print FG labels'", "'Print sample labels'"):
         assert gone not in visible
     # the menu is a details.col-menu, so the KW-105 outside-click closer applies to it
-    more = block("function moreMenu(items) {", 700)
+    more = block("function moreMenu(items", 700)
     assert "class: 'col-menu more-menu'" in more and "d.open = false; fn();" in more
     assert ".more-menu { margin-left: 0; }" in CSS
 
