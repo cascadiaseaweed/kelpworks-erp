@@ -38,7 +38,7 @@ KEEP = {
     "sds_items", "settings", "sites", "sop_document_edits", "sop_documents", "sop_links", "species", "supplier_log", "suppliers", "user_permission_log", "users",
 }
 CLEAR = {
-    "image_purge_log", "archive_receipts", "archive_runs", "cip_event_chemicals", "cip_events", "consumable_lot_log", "consumable_lots", "consumable_stock", "consumable_txns", "customers", "deleted_records", "disposals", "document_reads", "fg_lots", "inventory_receipts", "lab_requisitions",
+    "image_purge_log", "archive_receipts", "archive_runs", "balance_history", "cip_event_chemicals", "cip_events", "consumable_lot_log", "consumable_lots", "consumable_stock", "consumable_txns", "customers", "deleted_records", "disposals", "document_reads", "fg_lots", "inventory_receipts", "lab_requisitions",
     "lab_results", "library_inbox", "library_scans", "location_moves", "loss_report_steps", "loss_reports", "lot_uses", "preproc_batches", "preproc_inputs", "preproc_packaging", "production_runs",
     "qc_field_log", "qc_logs", "receipt_attachments", "receipt_log", "release_events", "requisition_samples", "run_amendments", "run_attachments", "run_dilution_passes", "run_dilutions",
     "run_edits", "run_inputs", "run_label_commits", "run_note_images", "run_notes", "run_packaging_commits", "run_packaging_entries", "run_reagent_commits", "run_revisions",
@@ -181,6 +181,9 @@ def clean_database(src_path, dst_path, source_name="", source_sha="", by=""):
         removed = {}
         work.execute("PRAGMA foreign_keys=OFF")
         work.execute("BEGIN")
+        # KW-111: the balance-history triggers would write a "deleted" row for every record removed below; the server puts them back (and starts a new history) at its next start
+        for (trigger,) in work.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'bh\\_%' ESCAPE '\\'").fetchall():
+            work.execute('DROP TRIGGER "%s"' % trigger)
         for t in sorted(CLEAR & tables):
             removed[t] = work.execute('SELECT COUNT(*) FROM "%s"' % t).fetchone()[0]
             work.execute('DELETE FROM "%s"' % t)

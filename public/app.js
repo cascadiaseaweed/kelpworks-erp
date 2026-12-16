@@ -1223,8 +1223,8 @@ function prodMatches(run, v, sum) {
   return true;
 }
 // "More" menu on a run card: the same look and the same outside-click closing as the Columns chooser (details.col-menu). items = [[label, handler, title?]]
-function moreMenu(items) {
-  const d = el('details', { class: 'col-menu more-menu' }, el('summary', {}, 'More ▾'),
+function moreMenu(items, label = 'More ▾') {
+  const d = el('details', { class: 'col-menu more-menu' }, el('summary', {}, label),
     el('div', { class: 'col-menu-panel' }, ...items.filter(Boolean).map(([label, fn, title]) =>
       el('button', { type: 'button', class: 'more-item', title: title || '', onclick: () => { d.open = false; fn(); } }, label))));
   return d;
@@ -7126,7 +7126,7 @@ async function pageConsumables(v) {
   function draw() {
     host.innerHTML = '';
     const containers = r.consumables.filter(c => c.isContainer);
-    const reagents = r.consumables.filter(c => !c.isContainer);
+    const reagents = r.consumables.filter(c => !c.isContainer).sort((a, b) => (a.isCipAgent ? 1 : 0) - (b.isCipAgent ? 1 : 0));          // reagents first, then the CIP agents (each by name)
     host.append(el('div', { class: 'page-head' }, el('h2', {}, 'Reagents'),
       el('div', { class: 'actions' }, el('button', { onclick: addConsumable }, '+ Add reagent'))));
     host.append(itemsTable(reagents, { history: true, showType: true, showMaker: 'full', showSds: true }));
@@ -8149,216 +8149,76 @@ function openContainerBulkImport() {
   }, 'Import');
 }
 
-/* ---------------- Reports ---------------- */
-// disposals.entity_type is stored as 'tote' | 'fg' | 'consumable' (the table
-// keeps its original name) -- show a readable label instead of the raw value.
-function disposalTypeLabel(t) {
-  return { tote: 'Tote', fg: 'Finished good', consumable: 'Reagent / packaging' }[t] || t;
-}
-function monthLabel(m) {
-  const [y, mo] = m.split('-');
-  return new Date(y, mo - 1, 1).toLocaleString(undefined, { month: 'long', year: 'numeric' });
-}
+/* ---------------- Reports (KW-111) ---------------- */
+// The tab is a report picker. The server owns the list (GET /api/reports) and every number and its formatting (the screen, Print, PDF, Excel and CSV are drawn
+// from the same answer), so a new report is a builder on the server plus its filters here: REPORT_FILTERS[key](state, changed, options) -> { node, query() } (`options` = the choices the server lists).
+// `state` is kept per report for the session; `changed()` redraws the report.
+const REPORT_FILTERS = {
+  'ending-balance': (st, changed, options) => {
+    const now = new Date(), y = now.getFullYear();
+    const input = el('input', { type: 'date', id: 'rp_asof', max: todayStr(), value: st.asOf || todayStr(), style: 'width:auto', onchange: () => set(input.value) });
+    const set = v => { st.asOf = v || todayStr(); input.value = st.asOf; changed(); };
+    const quick = (label, v) => el('button', { type: 'button', class: 'secondary', onclick: () => set(v) }, label);
+    const statuses = (name, label) => [el('label', { style: 'margin:0 4px 0 0' }, label), el('span', { 'data-filter': name },           // every box ticked = every status
+      multiFilterButton(options[name], () => st[name] || [], v => { st[name] = v; }, changed, { allTicked: true }))];
+    const param = name => (st[name] && st[name].length ? '&' + name + '=' + encodeURIComponent(st[name].join(',')) : '');
+    return {
+      node: el('div', {}, el('div', { class: 'toolbar' }, el('label', { for: 'rp_asof', style: 'margin:0 4px 0 0' }, 'As of'), input,
+        quick('Today', todayStr()), quick('End of last month', localDateStr(new Date(y, now.getMonth(), 0))), quick('End of last year', localDateStr(new Date(y - 1, 11, 31)))),
+        el('div', { class: 'toolbar' }, ...statuses('toteStatus', 'Feedstock status'), ...statuses('fgStatus', 'Finished goods status'))),
+      query: () => 'asOf=' + encodeURIComponent(input.value) + param('toteStatus') + param('fgStatus'),
+    };
+  },
+};
 async function pageReports(v) {
-  const now = new Date();
-  const iso = dt => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-  const def = State.reportRange || { from: iso(new Date(now.getFullYear(), now.getMonth(), 1)), to: iso(now) };
-  const fromInput = el('input', { type: 'date', id: 'rp_from', value: def.from, style: 'width:auto', onchange: gen });
-  const toInput = el('input', { type: 'date', id: 'rp_to', value: def.to, style: 'width:auto', onchange: gen });
-  const preset = (f, t) => { fromInput.value = f; toInput.value = t; gen(); };
-  v.append(el('div', { class: 'page-head' }, el('h2', {}, 'Reports'),
-    el('div', { class: 'actions' },
-      el('button', { class: 'secondary', onclick: () => printReport(State.reportData) }, '🖨 Print / PDF'),
-      el('button', { onclick: downloadReportXlsx }, '⬇ Export Excel'),
-      el('button', { class: 'secondary', onclick: () => exportReportCsv(State.reportData) }, 'CSV'))));
-  v.append(el('div', { class: 'toolbar' },
-    el('label', { style: 'margin:0 4px 0 0' }, 'From'), fromInput,
-    el('label', { style: 'margin:0 4px 0 10px' }, 'To'), toInput,
-    el('span', { style: 'margin-left:10px' },
-      el('button', { class: 'secondary', onclick: () => preset(iso(new Date(now.getFullYear(), now.getMonth(), 1)), iso(now)) }, 'This month'),
-      el('button', { class: 'secondary', onclick: () => preset(iso(new Date(now.getFullYear(), now.getMonth() - 1, 1)), iso(new Date(now.getFullYear(), now.getMonth(), 0))) }, 'Last month'),
-      el('button', { class: 'secondary', onclick: () => preset(iso(new Date(now.getFullYear(), 0, 1)), iso(now)) }, 'Year to date'))));
+  const { reports } = await api('GET', '/reports');
+  const st = State.reports || (State.reports = { key: reports[0].key, filters: {} });
+  const spec = reports.find(r => r.key === st.key) || reports[0];
   const host = el('div', {});
-  v.append(host);
-  async function gen() {
-    if (fromInput.value && toInput.value && fromInput.value > toInput.value) {
-      const t = fromInput.value; fromInput.value = toInput.value; toInput.value = t;
-    }
-    State.reportRange = { from: fromInput.value, to: toInput.value };
-    host.innerHTML = ''; host.append(el('div', { class: 'muted' }, 'Loading…'));
-    const d = await api('GET', '/reports?from=' + encodeURIComponent(fromInput.value) + '&to=' + encodeURIComponent(toInput.value));
-    State.reportData = d; host.innerHTML = ''; renderReport(host, d);
+  let asked = 0;
+  async function draw() {
+    const mine = ++asked;                                     // a slower answer to an earlier date must not replace a newer one
+    host.replaceChildren(el('div', { class: 'muted' }, 'Loading…'));
+    try {
+      const rep = await api('GET', '/reports/' + spec.key + '?' + filters.query());
+      if (mine === asked) drawReport(host, rep);
+    } catch (e) { if (mine === asked) host.replaceChildren(el('div', { class: 'report-neg' }, e.message)); }
   }
-  gen();
+  const filters = REPORT_FILTERS[spec.key](st.filters[spec.key] || (st.filters[spec.key] = {}), draw, spec.options);
+  const picker = selectFrom('', reports.map(r => [r.key, r.title]), () => { st.key = picker.value; render(); }, 'rp_report');
+  picker.value = spec.key; picker.style.width = 'auto';
+  const url = (format, extra) => '/api/reports/' + spec.key + '/' + format + '?' + filters.query() + (extra || '') + '&token=' + encodeURIComponent(dlToken());
+  const download = format => { const a = el('a', { href: url(format, '&dl=1'), download: '' }); document.body.append(a); a.click(); a.remove(); };
+  const menu = moreMenu([
+    ['Print', () => { if (!window.open(url('pdf', '&print=1'), '_blank')) toast('Allow pop-ups to print the report.', true); }, 'Opens the PDF in a new tab with the print window'],
+    ['PDF', () => download('pdf'), 'Downloads a PDF file'],
+    ['Excel', () => download('xlsx'), 'Downloads an Excel workbook, one sheet per section'],
+    ['CSV', () => download('csv'), 'Downloads a plain text table'],
+  ], '⬇ Export ▾');
+  menu.id = 'rp_export';
+  v.append(el('div', { class: 'page-head' }, el('h2', {}, 'Reports'), el('div', { class: 'actions' }, menu)));
+  v.append(el('div', { class: 'toolbar' }, el('label', { for: 'rp_report', style: 'margin:0 4px 0 0' }, 'Report'), picker));
+  v.append(filters.node, host);
+  draw();
 }
-function renderReport(host, d) {
-  host.append(el('div', { class: 'muted', style: 'margin-bottom:10px' },
-    'Activity ', el('b', {}, d.period),
-    ' · on-hand balances as of ', el('b', {}, d.asOf),
-    ' · ', el('span', { class: 'help', style: 'display:inline' }, 'click any species / SKU / item row for its transaction ledger')));
-  host.append(el('div', { class: 'tiles' },
-    tile('Stabilized created', fmt(d.stabilized.created.kg, 0), 'kg · ' + fmt(d.stabilized.created.totes) + ' totes', true),
-    tile('Stabilized consumed', fmt(d.stabilized.consumed.kg, 0), 'kg · ' + fmt(d.stabilized.consumed.totes) + ' totes'),
-    tile('LKE produced', fmt(d.production.outputLitres, 0), 'L · ' + fmt(d.production.runs) + ' runs'),
-    tile('LKE shipped', fmt(d.finishedGoods.shippedLitres, 0), 'L'),
-    tile('Stabilized on hand', fmt(d.stabilized.onHand.kg, 0), 'kg at ' + d.asOf),
-    tile('Finished goods on hand', fmt(d.finishedGoods.onHandLitres, 0), 'L at ' + d.asOf),
-    tile('Written off', fmt(d.disposed ? d.disposed.fgLitres : 0, 0), 'L FG · ' + fmt(d.disposed ? d.disposed.toteKg : 0, 0) + ' kg totes')));
-
-  const spTable = block => table(['Species', 'Totes', 'Kg'],
-    block.bySpecies.map(r => [speciesName(r.species), fmt(r.totes), num(fmt(r.kg, 0))]),
-    [false, true, true], i => openLedger('species', block.bySpecies[i].species));
-  host.append(el('div', { class: 'grid2' },
-    el('div', { class: 'card' }, el('h3', {}, 'Stabilized inventory — created (' + d.period + ')'), spTable(d.stabilized.created)),
-    el('div', { class: 'card' }, el('h3', {}, 'Stabilized inventory — consumed into production'), spTable(d.stabilized.consumed))));
-  host.append(el('div', { class: 'card' }, el('h3', {}, 'Stabilized inventory on hand — ' + d.asOf), spTable(d.stabilized.onHand)));
-
-  const pr = d.production;
-  host.append(el('div', { class: 'card' }, el('h3', {}, 'Production summary'),
-    el('div', { class: 'summary-line' },
-      sl('Runs', fmt(pr.runs)), sl('Input', fmt(pr.inputKg, 0) + ' kg'),
-      sl('Output', fmt(pr.outputLitres, 0) + ' L'),
-      sl('Yield', pr.yield != null ? pr.yield.toFixed(2) + ' L/kg' : '—'),
-      sl('Citric', fmt(pr.citricKg, 1) + ' kg'), sl('Sorbate', fmt(pr.sorbateKg, 1) + ' kg'),
-      sl('Na benzoate', fmt(pr.nabenzoateKg, 1) + ' kg')),
-    pr.bySku.length ? table(['SKU', 'Runs', 'Litres produced'],
-      pr.bySku.map(r => [skuName(r.sku), fmt(r.runs), num(fmt(r.litres, 0))]), [false, true, true],
-      i => openLedger('sku', pr.bySku[i].sku)) : null));
-
-  const fg = d.finishedGoods;
-  host.append(el('div', { class: 'grid2' },
-    el('div', { class: 'card' }, el('h3', {}, 'Finished goods shipped — by customer'),
-      table(['Customer', 'Units', 'Litres'], fg.shippedByCustomer.map(r => [r.customer, fmt(r.units), num(fmt(r.litres, 0))]), [false, true, true])),
-    el('div', { class: 'card' }, el('h3', {}, 'Finished goods on hand — ' + d.asOf),
-      table(['SKU', 'Litres'], fg.onHand.map(r => [skuName(r.sku), num(fmt(r.litres, 0))]), [false, true],
-        i => openLedger('sku', fg.onHand[i].sku)))));
-
-  host.append(el('div', { class: 'grid2' },
-    el('div', { class: 'card' }, el('h3', {}, 'Reagents — received / used (' + d.period + ')'),
-      table(['Item', 'Received', 'Used'], d.consumables.inMonth.map(r => [r.name + ' (' + r.unit + ')', num(fmt(r.received, 1)), num(fmt(r.used, 1))]), [false, true, true],
-        i => openLedger('consumable', d.consumables.inMonth[i].name))),
-    el('div', { class: 'card' }, el('h3', {}, 'Reagents on hand — ' + d.asOf),
-      table(['Item', 'On hand'], d.consumables.onHand.map(r => [r.name, fmt(r.onHand, 1) + ' ' + r.unit]), [false, true],
-        i => openLedger('consumable', d.consumables.onHand[i].name)))));
-
-  const bl = d.byLocation;
-  if (bl) {
-    host.append(el('div', { class: 'grid2' },
-      el('div', { class: 'card' }, el('h3', {}, 'Stabilized inventory by location'),
-        table(['Location', 'Totes', 'Kg'], bl.stabilized.map(r => [r.location, fmt(r.totes), num(fmt(r.kg, 0))]), [false, true, true])),
-      el('div', { class: 'card' }, el('h3', {}, 'Finished goods by location'),
-        table(['Location', 'Units', 'Litres'], bl.finishedGoods.map(r => [r.location, fmt(r.units), num(fmt(r.litres, 0))]), [false, true, true]))));
-    host.append(el('div', { class: 'card' },
-      el('h3', {}, 'Reagents / packaging by location'),
-      el('div', { class: 'help', style: 'margin:-6px 0 8px' }, 'Current on-hand location of inventory.'),
-      table(['Location', 'Item', 'On hand'], bl.consumables.map(r => [r.location, r.name, fmt(r.onHand, 1) + ' ' + r.unit]), [false, false, true],
-        i => openLedger('consumable', bl.consumables[i].name))));
-  }
-
-  const dz = d.disposed;
-  if (dz) {
-    host.append(el('div', { class: 'card' }, el('h3', {}, 'Disposed / written off — ' + d.period),
-      el('div', { class: 'summary-line' },
-        sl('Totes', fmt(dz.totes) + ' (' + fmt(dz.toteKg, 0) + ' kg)'),
-        sl('FG lots', fmt(dz.fgLots) + ' (' + fmt(dz.fgLitres, 0) + ' L)'),
-        sl('Reagent / packaging write-offs', fmt(dz.consumableEvents))),
-      (dz.lines && dz.lines.length)
-        ? table(['Date', 'Type', 'Item', 'Qty', 'Reason', 'By'],
-          dz.lines.map(l => [l.date, disposalTypeLabel(l.type), mono(l.ref), fmt(l.qty, 1) + ' ' + (l.unit || ''), l.reason, l.by || '—']),
-          [false, false, false, true, false, false])
-        : el('div', { class: 'help' }, 'No write-offs this month.')));
-  }
-}
-function printReport(d) {
-  if (!d) return toast('Nothing to print yet.', true);
-  const w = window.open('', '_blank');
-  if (!w) return toast('Allow pop-ups to print the report.', true);
-  const sec = (title, headers, rows, nums) => `<h2>${escHtml(title)}</h2><table><thead><tr>${headers.map((h, i) => `<th${nums && nums[i] ? ' class=n' : ''}>${escHtml(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td${nums && nums[i] ? ' class=n' : ''}>${escHtml(c)}</td>`).join('')}</tr>`).join('') || '<tr><td>—</td></tr>'}</tbody></table>`;
-  const spRows = s => s.bySpecies.map(r => [speciesName(r.species), fmt(r.totes), fmt(r.kg, 0)]);
-  const css = `body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;margin:28px;color:#0c2b27;font-size:12px;}
-    .hd{display:flex;justify-content:space-between;border-bottom:3px solid #15564F;padding-bottom:8px;margin-bottom:6px;}
-    .co{font-size:18px;font-weight:700;color:#15564F;} h1{font-size:15px;margin:10px 0 0;} h2{font-size:13px;color:#15564F;margin:16px 0 4px;border-bottom:1px solid #dde7e4;padding-bottom:2px;}
-    table{width:100%;border-collapse:collapse;margin-bottom:6px;} th{background:#eef3f2;text-align:left;padding:5px 8px;color:#15564F;} td{padding:5px 8px;border-bottom:1px solid #eee;} .n{text-align:right;}
-    .tiles{display:flex;gap:18px;margin:10px 0;flex-wrap:wrap;} .ti{font-size:11px;color:#666;} .ti b{display:block;font-size:18px;color:#15564F;}
-    .co{display:flex;align-items:center;gap:10px;} .hd img{height:46px;width:auto;}`;
-  w.document.write(`<!doctype html><html><head><title>Manufacturing Report ${escHtml(d.month)}</title><style>${css}</style></head><body>
-    <div class="hd"><div class="co"><img src="${location.origin}/logo.png" alt="">CASCADIA SEAWEED</div><div style="text-align:right"><h1 style="margin:0">MANUFACTURING REPORT</h1>${escHtml(d.period)} · on hand as of ${escHtml(d.asOf)}</div></div>
-    <div class="tiles">
-      <div class="ti">Stabilized created<b>${fmt(d.stabilized.created.kg, 0)} kg</b></div>
-      <div class="ti">Stabilized consumed<b>${fmt(d.stabilized.consumed.kg, 0)} kg</b></div>
-      <div class="ti">LKE produced<b>${fmt(d.production.outputLitres, 0)} L</b></div>
-      <div class="ti">LKE shipped<b>${fmt(d.finishedGoods.shippedLitres, 0)} L</b></div>
-      <div class="ti">Stabilized on hand<b>${fmt(d.stabilized.onHand.kg, 0)} kg</b></div>
-      <div class="ti">FG on hand<b>${fmt(d.finishedGoods.onHandLitres, 0)} L</b></div>
-    </div>
-    ${sec('Stabilized inventory created', ['Species', 'Totes', 'Kg'], spRows(d.stabilized.created), [0, 1, 1])}
-    ${sec('Stabilized inventory consumed', ['Species', 'Totes', 'Kg'], spRows(d.stabilized.consumed), [0, 1, 1])}
-    ${sec('Stabilized inventory on hand (' + d.asOf + ')', ['Species', 'Totes', 'Kg'], spRows(d.stabilized.onHand), [0, 1, 1])}
-    ${sec('Production by SKU', ['SKU', 'Runs', 'Litres'], d.production.bySku.map(r => [skuName(r.sku), fmt(r.runs), fmt(r.litres, 0)]), [0, 1, 1])}
-    ${sec('Finished goods shipped by customer', ['Customer', 'Units', 'Litres'], d.finishedGoods.shippedByCustomer.map(r => [r.customer, fmt(r.units), fmt(r.litres, 0)]), [0, 1, 1])}
-    ${sec('Finished goods on hand (' + d.asOf + ')', ['SKU', 'Litres'], d.finishedGoods.onHand.map(r => [skuName(r.sku), fmt(r.litres, 0)]), [0, 1])}
-    ${sec('Reagents received / used',['Item', 'Received', 'Used'], d.consumables.inMonth.map(r => [r.name + ' (' + r.unit + ')', fmt(r.received, 1), fmt(r.used, 1)]), [0, 1, 1])}
-    ${sec('Reagents on hand (' + d.asOf + ')', ['Item', 'On hand'], d.consumables.onHand.map(r => [r.name, fmt(r.onHand, 1) + ' ' + r.unit]), [0, 0])}
-    ${sec('Stabilized by location (current)', ['Location', 'Totes', 'Kg'], (d.byLocation && d.byLocation.stabilized || []).map(r => [r.location, fmt(r.totes), fmt(r.kg, 0)]), [0, 1, 1])}
-    ${sec('Finished goods by location (current)', ['Location', 'Units', 'Litres'], (d.byLocation && d.byLocation.finishedGoods || []).map(r => [r.location, fmt(r.units), fmt(r.litres, 0)]), [0, 1, 1])}
-    ${sec('Reagents / packaging by location (current)', ['Location', 'Item', 'On hand'], (d.byLocation && d.byLocation.consumables || []).map(r => [r.location, r.name, fmt(r.onHand, 1) + ' ' + r.unit]), [0, 0, 0])}
-    ${sec('Disposed / written off', ['Date', 'Type', 'Item', 'Qty', 'Reason', 'By'], (d.disposed && d.disposed.lines || []).map(l => [l.date, disposalTypeLabel(l.type), l.ref, fmt(l.qty, 1) + ' ' + (l.unit || ''), l.reason, l.by || '']), [0, 0, 0, 1, 0, 0])}
-    <p style="margin-top:14px;font-size:10px;color:#999">Generated by KelpWorks ERP · ${escHtml(d.month)}</p>
-    </body></html>`);
-  w.document.close();
-  printWhenReady(w);
-}
-function downloadReportXlsx() {
-  const r = State.reportRange;
-  if (!r || !r.from || !r.to) return toast('Pick a date range first.', true);
-  const url = '/api/reports/xlsx?from=' + encodeURIComponent(r.from) + '&to=' + encodeURIComponent(r.to) + '&token=' + encodeURIComponent(dlToken());
-  const a = el('a', { href: url, download: 'kelpworks-report-' + r.from + '_' + r.to + '.xlsx' });
-  document.body.append(a); a.click(); a.remove();
-}
-function signed(n) { if (n == null) return '—'; const s = Number(n); return (s > 0 ? '+' : '') + fmt(s, 1); }
-async function openLedger(dim, key) {
-  const r = State.reportData; if (!r) return;
-  const data = await api('GET', '/ledger?dim=' + dim + '&key=' + encodeURIComponent(key) + '&from=' + r.from + '&to=' + r.to);
-  const u = data.unit ? ' ' + data.unit : '';
-  const body = el('div', {},
-    el('div', { class: 'summary-line' }, sl('Item', data.title), sl('Period', r.period),
-      sl('Opening', fmt(data.opening, 1) + u), sl('Closing', fmt(data.closing, 1) + u)),
-    data.txns.length
-      ? table(['Date', 'Transaction', 'Change', 'Balance'],
-        data.txns.map(t => [t.date, t.description, signed(t.change), fmt(t.balance, 1) + u]), [false, false, true, true])
-      : el('div', { class: 'help' }, 'No transactions in this period.'));
-  modal('Transactions — ' + data.title, body, async () => {}, 'Done');
-}
-function exportReportCsv(d) {
-  if (!d) return toast('Nothing to export yet.', true);
-  const lines = [];
-  const add = (...cols) => lines.push(cols.map(c => '"' + String(c == null ? '' : c).replace(/"/g, '""') + '"').join(','));
-  add('Cascadia Seaweed — Manufacturing Report', d.period, 'On hand as of', d.asOf);
-  add('');
-  add('STABILIZED INVENTORY'); add('Metric', 'Species', 'Totes', 'Kg');
-  const sp = (label, s) => s.bySpecies.forEach(r => add(label, speciesName(r.species), r.totes, r.kg));
-  sp('Created', d.stabilized.created); sp('Consumed', d.stabilized.consumed); sp('On hand (' + d.asOf + ')', d.stabilized.onHand);
-  add('');
-  add('PRODUCTION'); add('Runs', d.production.runs, 'Input kg', d.production.inputKg, 'Output L', d.production.outputLitres, 'Yield L/kg', d.production.yield ?? '');
-  add('SKU', 'Runs', 'Litres'); d.production.bySku.forEach(r => add(skuName(r.sku), r.runs, r.litres));
-  add('');
-  add('FINISHED GOODS SHIPPED'); add('Customer', 'Units', 'Litres'); d.finishedGoods.shippedByCustomer.forEach(r => add(r.customer, r.units, r.litres));
-  add('FG ON HAND (' + d.asOf + ')'); add('SKU', 'Litres'); d.finishedGoods.onHand.forEach(r => add(skuName(r.sku), r.litres));
-  add('');
-  add('REAGENTS'); add('Item', 'Unit', 'Received', 'Used', 'On hand (' + d.asOf + ')');
-  const oh = {}; d.consumables.onHand.forEach(r => oh[r.name] = r.onHand);
-  d.consumables.inMonth.forEach(r => add(r.name, r.unit, r.received, r.used, oh[r.name] ?? ''));
-  add('');
-  add('INVENTORY BY LOCATION (current)');
-  add('Stabilized', 'Location', 'Totes', 'Kg'); (d.byLocation && d.byLocation.stabilized || []).forEach(r => add('', r.location, r.totes, r.kg));
-  add('Finished goods', 'Location', 'Units', 'Litres'); (d.byLocation && d.byLocation.finishedGoods || []).forEach(r => add('', r.location, r.units, r.litres));
-  add('Reagents / packaging', 'Location', 'Item', 'On hand', 'Unit'); (d.byLocation && d.byLocation.consumables || []).forEach(r => add('', r.location, r.name, r.onHand, r.unit));
-  add('');
-  add('DISPOSED / WRITTEN OFF'); add('Date', 'Type', 'Item', 'Qty', 'Unit', 'Reason', 'By');
-  (d.disposed && d.disposed.lines || []).forEach(l => add(l.date, disposalTypeLabel(l.type), l.ref, l.qty, l.unit, l.reason, l.by));
-  const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
-  const a = el('a', { href: URL.createObjectURL(blob), download: 'kelpworks-report-' + d.month + '.csv' });
-  document.body.append(a); a.click(); a.remove();
+// One report: its tiles, then a card per section (table, total line, notes). Text comes formatted from the server; a negative number is shown in red.
+function drawReport(host, rep) {
+  host.replaceChildren(
+    el('div', { class: 'muted', style: 'margin-bottom:10px' }, el('b', {}, rep.title + ' · ' + rep.subtitle), ' · ' + rep.note),
+    el('div', { class: 'tiles report-tiles' }, ...rep.tiles.map(t => tile(t.label, t.value, t.sub))),
+    ...rep.sections.map(s => {
+      const numeric = s.columns.map(c => c.kind !== 'text');
+      const rows = s.text.map((r, ri) => r.map((t, i) => (numeric[i] && s.rows[ri][i] < 0 ? el('span', { class: 'report-neg' }, t) : t)));
+      const tbl = s.available && rows.length ? table(s.columns.map(c => c.label), rows, numeric) : null;
+      if (tbl && s.levels) {                                        // nested groups, one column each (species > location > site > status, SKU > location > status): headings bold with subtotals
+        tbl.classList.add('report-tree');
+        tbl.querySelectorAll('tbody tr').forEach((tr, i) => tr.classList.add('lvl-' + s.levels[i], s.levels[i] < s.depth ? 'report-head' : 'report-leaf'));
+      }
+      if (tbl && s.totalText) tbl.querySelector('tbody').append(el('tr', { class: 'report-total' }, ...s.totalText.map((t, i) => el('td', { class: numeric[i] ? 'num' : '' }, t))));
+      return el('div', { class: 'card', 'data-report-section': s.key }, el('h3', {}, s.title),
+        tbl || (s.available ? el('div', { class: 'help' }, 'None.') : null),
+        ...s.notes.map(n => el('div', { class: !s.available || s.estimated ? 'report-missing' : 'help' }, n)));
+    }));
 }
 
 /* ---------------- Yield & Usage ---------------- */
@@ -8547,6 +8407,13 @@ function exportYieldCsv(d) {
 // become a new settings row (backend SETTINGS_DEFAULTS) rather than a bare
 // literal in the code, so it shows up in the table below automatically.
 const CALCULATIONS = [
+  {
+    title: 'Ending Balance Report: balances and total value',
+    formula: 'Packaging and reagents: on hand at the end of the day = on hand now − Σ stock ledger lines entered after that day;  Total value = on hand × unit cost (120 × $45.00 = $5,400.00);  section total = Σ total values.  Feedstock weight = Σ average tote weights (In stock, WIP, Hold);  finished-goods litres = Σ units × litres per unit (Pending release, On hand, Hold).  Shown: kilograms, litres and total values rounded DOWN to the nearest 100 after adding up (19,083 L → 19,000), an amount under 100 as <100.',
+    description: 'The inventory held at the end of a chosen day (midnight Pacific). A change counts from the day it was entered. Totes, finished goods and unit costs come from a history KelpWorks keeps of every change, and it started on the day this report was released. For an earlier day feedstock and finished goods are a marked ESTIMATE: the first recorded picture, worked back with the received (or harvest), run, pre-processing, shipment and disposal dates, the unit changes, the release audit trail and the move and status logs (tote weights as on file when the history started). Packaging and reagents on such days use the unit cost on file when it started. An item with no unit cost is left out of the value, never counted as $0.',
+    location: 'Reports → Ending Balance Report, and its Print, PDF, Excel and CSV',
+    settings: [],
+  },
   {
     title: 'Feedstock grade',
     formula: 'Rules are checked in order; the first rule that is on and holds gives the grade:  IF (condition AND condition …) OR (condition AND …) THEN grade.  A condition compares pH, ORP (mV), stabilization period (weeks), odour or odour intensity with  <  <=  =  >=  >  !=  (odour also: is, is not, contains, does not contain; any: is blank / is not blank).  Odour intensity: Mild < Medium < Strong.  A reading with no value never satisfies a comparison.  No rule holds → the “otherwise” grade.',
@@ -9099,7 +8966,8 @@ async function openSampleDetails(id) {
 }
 
 // A "pick one or more" filter button (the look of the Feedstock Inventory column filters). `options` = [[value, label]]; nothing ticked = no filter.
-function multiFilterButton(options, get, set, onChange) {
+// opts.allTicked: no filter is shown with every box ticked instead (untick what is not wanted; the last ticked box cannot be unticked).
+function multiFilterButton(options, get, set, onChange, opts = {}) {
   const btn = el('button', { type: 'button', class: 'ms-filter', style: 'max-width:200px' });
   let panel = null;
   const labelOf = v => (options.find(o => o[0] === v) || [v, v])[1];
@@ -9116,13 +8984,18 @@ function multiFilterButton(options, get, set, onChange) {
   function open() {
     if (panel) { close(); return; }
     panel = el('div', { class: 'ms-panel' });
+    const ticked = () => (opts.allTicked && !get().length ? options.map(o => o[0]) : get());
     const fill = () => {
+      const keepOne = () => { if (opts.allTicked) boxes.forEach(b => { b.disabled = b.checked && ticked().length === 1; }); };
+      const boxes = [];
       panel.replaceChildren(el('button', { type: 'button', class: 'ghost ms-clear', onclick: () => { set([]); paint(); fill(); onChange(); } }, 'Show all'),
         ...options.map(([v, text]) => {
-          const cb = el('input', { type: 'checkbox' }); cb.checked = get().includes(v);
-          cb.addEventListener('change', () => { const cur = new Set(get()); cb.checked ? cur.add(v) : cur.delete(v); set([...cur]); paint(); onChange(); });
+          const cb = el('input', { type: 'checkbox' }); cb.checked = ticked().includes(v); boxes.push(cb);
+          cb.addEventListener('change', () => { const cur = new Set(ticked()); cb.checked ? cur.add(v) : cur.delete(v);
+            set(opts.allTicked && cur.size === options.length ? [] : [...cur]); keepOne(); paint(); onChange(); });
           return el('label', {}, cb, ' ' + text);
         }));
+      keepOne();
     };
     fill(); document.body.append(panel);
     const r = btn.getBoundingClientRect();
