@@ -52,8 +52,17 @@ def section(rep, key):
 
 
 def rows(rep, key):
+    """The rows as dicts. In a grouped section only the innermost rows, each with the names of its groups ("Species", "Location", "Site")."""
     s = section(rep, key)
-    return [dict(zip([c["label"] for c in s["columns"]], r)) for r in s["rows"]]
+    labels = [c["label"] for c in s["columns"]]
+    if "levels" not in s:
+        return [dict(zip(labels, r)) for r in s["rows"]]
+    names, path, out = [n.strip() for n in labels[0].split("/")], {}, []
+    for level, r in zip(s["levels"], s["rows"]):
+        path[level] = r[0]
+        if level == s["depth"]:
+            out.append(dict(zip(labels[1:], r[1:]), **{n[0].upper() + n[1:]: path[i] for i, n in enumerate(names)}))
+    return out
 
 
 def total(rep, key, label):
@@ -156,8 +165,22 @@ def test_groups_add_up_to_the_totals_and_every_number_has_its_text(admin):
             assert sum(r[label] or 0 for r in rows(rep, key)) == pytest.approx(total(rep, key, label))
     for s in rep["sections"]:
         assert [len(t) for t in s["text"]] == [len(s["columns"])] * len(s["rows"])
-    groups = [tuple(r[k] for k in ("Site", "Species", "Location", "Stabilization", "Status")) for r in rows(rep, "feedstock")]
+    groups = [tuple(r[k] for k in ("Species", "Location", "Site", "Status")) for r in rows(rep, "feedstock")]
     assert len(groups) == len(set(groups))
+
+
+def test_feedstock_nests_species_location_site_and_finished_goods_sku_location_with_subtotals():
+    rows, levels = K.report_tree({("Sugar", "Dock", "B", "Hold"): [1, 50.0], ("Giant", "Dock", "A", "In stock"): [2, 900.0], ("Sugar", "Dock", "A", "In stock"): [3, 100.0], ("Sugar", "Cold", "A", "WIP"): [4, 7.0]})
+    assert list(zip(levels, rows)) == [
+        (0, ["Giant", None, 2, 900.0]), (1, ["Dock", None, 2, 900.0]), (2, ["A", "In stock", 2, 900.0]),
+        (0, ["Sugar", None, 8, 157.0]), (1, ["Cold", None, 4, 7.0]), (2, ["A", "WIP", 4, 7.0]),
+        (1, ["Dock", None, 4, 150.0]), (2, ["A", "In stock", 3, 100.0]), (2, ["B", "Hold", 1, 50.0])]
+
+
+def test_the_columns_of_the_two_grouped_sections(admin):
+    rep = report(admin)
+    assert [c["label"] for c in section(rep, "feedstock")["columns"]] == ["Species / location / site", "Status", "Totes", "Weight (kg)"]
+    assert [c["label"] for c in section(rep, "finishedGoods")["columns"]] == ["SKU / location", "Status", "Units", "Litres"]
 
 
 # ---- a past day ----
@@ -377,7 +400,7 @@ def test_no_cost_is_said_and_left_out_and_negative_stock_is_flagged(srv, admin):
     sec = section(report(admin), "reagents")
     text = {t[1]: t for t in sec["text"]}
     assert text["Potassium Sorbate"][4:] == ["No cost", ""]
-    assert text["Sodium Benzoate"][2] == "-10" and text["Sodium Benzoate"][5] == "-$20.00"
+    assert text["Sodium Benzoate"][2] == "-10" and text["Sodium Benzoate"][5] == "> -$100"
     assert any("no unit cost" in n for n in sec["notes"]) and any("negative stock" in n for n in sec["notes"])
     assert sec["total"][-1] == pytest.approx(sum(r[5] for r in sec["rows"] if r[5] is not None))
 
@@ -390,7 +413,9 @@ def test_cip_agents_are_marked_and_packaging_is_apart(admin):
 
 def test_the_text_of_a_value():
     assert [K.report_cell("cost", v) for v in (45, 0.0525, 1.5, None, 0)] == ["$45.00", "$0.0525", "$1.50", "No cost", "$0.00"]
-    assert K.report_cell("money", 5400) == "$5,400.00" and K.report_cell("money", None) == "" and K.report_cell("qty", 12.5) == "12.5" and K.report_cell("int", 1234) == "1,234"
+    assert [K.report_cell("money", v) for v in (97384.32, 5400, 99.99, 0, None, -250, -20)] == ["$97,300", "$5,400", "<$100", "$0", "", "-$200", "> -$100"]
+    assert [K.report_cell("hundred", v) for v in (297941.4, 19083, 100, 99.9, 0, 299.9999999)] == ["297,900", "19,000", "100", "<100", "0", "300"]
+    assert K.report_cell("qty", 12.5) == "12.5" and K.report_cell("int", 1234) == "1,234"
 
 
 def test_a_product_with_no_sku_yet_says_so():
@@ -424,9 +449,11 @@ def test_pdf_excel_and_csv_hold_the_numbers_of_the_screen(past):
         at = table.index([sec["title"]])
         body = table[at + 2:at + 2 + len(sec["rows"])]
         for got, raw, text in zip(body, sec["rows"], sec["text"]):
-            assert [float(g) if isinstance(v, (int, float)) else g for g, v in zip(got, raw)] == [t if v is None else v for v, t in zip(raw, text)]
+            shown = [K.report_value(c["kind"], v) for c, v in zip(sec["columns"], raw)]
+            assert [float(g) if isinstance(v, (int, float)) else g.strip() for g, v in zip(got, shown)] == [t if v is None else v for v, t in zip(shown, text)]
         for raw, text in list(zip(sec["rows"], sec["text"])) + ([(sec["total"], sec["totalText"])] if sec["total"] else []):
-            for v, t in zip(raw, text):
+            for c, v, t in zip(sec["columns"], raw, text):
+                v = K.report_value(c["kind"], v)
                 if isinstance(v, (int, float)):
                     assert "<v>%s</v>" % K._xlsx_numstr(v) in book
                     assert t in pdf

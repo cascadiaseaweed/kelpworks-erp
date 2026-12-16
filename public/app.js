@@ -8206,6 +8206,10 @@ function drawReport(host, rep) {
       const numeric = s.columns.map(c => c.kind !== 'text');
       const rows = s.text.map((r, ri) => r.map((t, i) => (numeric[i] && s.rows[ri][i] < 0 ? el('span', { class: 'report-neg' }, t) : t)));
       const tbl = s.available && rows.length ? table(s.columns.map(c => c.label), rows, numeric) : null;
+      if (tbl && s.levels) {                                        // one column of nested groups (species > location > site, SKU > location): indented, headings bold
+        tbl.classList.add('report-tree');
+        tbl.querySelectorAll('tbody tr').forEach((tr, i) => tr.classList.add('lvl-' + s.levels[i], s.levels[i] < s.depth ? 'report-head' : 'report-leaf'));
+      }
       if (tbl && s.totalText) tbl.querySelector('tbody').append(el('tr', { class: 'report-total' }, ...s.totalText.map((t, i) => el('td', { class: numeric[i] ? 'num' : '' }, t))));
       return el('div', { class: 'card', 'data-report-section': s.key }, el('h3', {}, s.title),
         tbl || (s.available ? el('div', { class: 'help' }, 'None.') : null),
@@ -8401,7 +8405,7 @@ function exportYieldCsv(d) {
 const CALCULATIONS = [
   {
     title: 'Ending Balance Report: balances and total value',
-    formula: 'Packaging and reagents: on hand at the end of the day = on hand now − Σ stock ledger lines entered after that day;  Total value = on hand × unit cost (120 × $45.00 = $5,400.00);  section total = Σ total values.  Feedstock weight = Σ average tote weights (In stock, WIP, Hold);  finished-goods litres = Σ units × litres per unit (Pending release, On hand, Hold).',
+    formula: 'Packaging and reagents: on hand at the end of the day = on hand now − Σ stock ledger lines entered after that day;  Total value = on hand × unit cost (120 × $45.00 = $5,400.00);  section total = Σ total values.  Feedstock weight = Σ average tote weights (In stock, WIP, Hold);  finished-goods litres = Σ units × litres per unit (Pending release, On hand, Hold).  Shown: kilograms, litres and total values rounded DOWN to the nearest 100 after adding up (19,083 L → 19,000), an amount under 100 as <100.',
     description: 'The inventory held at the end of a chosen day (midnight Pacific). A change counts from the day it was entered. Totes, finished goods and unit costs come from a history KelpWorks keeps of every change, and it started on the day this report was released. For an earlier day feedstock and finished goods are a marked ESTIMATE: the first recorded picture, worked back with the received (or harvest), run, pre-processing, shipment and disposal dates, the unit changes, the release audit trail and the move and status logs (tote weights as on file when the history started). Packaging and reagents on such days use the unit cost on file when it started. An item with no unit cost is left out of the value, never counted as $0.',
     location: 'Reports → Ending Balance Report, and its Print, PDF, Excel and CSV',
     settings: [],

@@ -1034,5 +1034,9 @@ html[data-theme="dark"] .modal iframe { color-scheme: light; }
 
 /* KW-111: Reports tab */
 .report-total td { font-weight: 700; border-top: 2px solid var(--line); }
+.report-tree .report-head td { font-weight: 600; }
+.report-tree .report-head.lvl-0 td { background: var(--bg-eef3f2); color: var(--accent-text); font-weight: 700; }
+.report-tree .lvl-1 td:first-child { padding-left: 34px; }
+.report-tree .lvl-2 td:first-child { padding-left: 58px; }
 .report-neg { color: var(--danger); }
 .report-missing { color: var(--muted); font-style: italic; }
