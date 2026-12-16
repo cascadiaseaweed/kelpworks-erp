@@ -2653,6 +2653,7 @@ def init_db():
             ensure_stock_locations(conn)
             ensure_hold_not_a_location(conn)
             ensure_glenwood_retired(conn)
+            soft_step(conn, "one-time correction of lot PKG-005-20260410-01", lambda: correct_pkg005_lot(conn))
             ensure_fg_adjust_reasons(conn)
             ensure_sds_supplier_links(conn)
             ensure_grade_rules(conn)
@@ -6431,6 +6432,72 @@ def ensure_glenwood_retired(conn):
         if moved or items or samples:
             logger.info("KW-108: %d tote(s) / lot(s) moved from Glenwood Warehouse to %s", len(moved), to)
     run_once(conn, "glenwood_to_port_alberni_kw108", apply)
+
+
+PKG005_LOT = "PKG-005-20260410-01"
+
+
+def correct_pkg005_lot(conn):
+    """Once (requested by N. Wrana 2026-12-16): lot PKG-005-20260410-01 (New 1,000 L IBC Tote - Mauser, PO 1085) was received as 60, counted to 0 by mistake while 15
+    units were being moved to Port Edward, then corrected to 75 and counted again, which left the 15 units on hand outside any lot. Received 75 -> 60 (the invoice), left
+    0 -> 15, and 30 units of stocktake-count use are taken back (newest first), so 45 stay used. No stock moves and no ledger line is written: the 15 on hand at Port Edward
+    are the 15 left in the lot. Every changed value is a line on the lot's history, the delivery's history and the configuration log. Applied only when the records are
+    exactly as described; otherwise nothing changes and the configuration log says why."""
+    reason = ("One-time correction requested by N. Wrana (2026-12-16): count and receipt-correction entries made in error while moving 15 IBCs to Port Edward; "
+              "60 received matches the invoice, 45 are gone, 15 are on hand. No stock moved.")
+    who = "System (requested by N. Wrana)"
+
+    def apply():
+        lot = conn.execute("SELECT l.*, c.name item, c.item_number, c.unit, c.on_hand FROM consumable_lots l JOIN consumables c ON c.id=l.consumable_id WHERE l.lot_code=?",
+                           (PKG005_LOT,)).fetchone()
+        if not lot:
+            return                                                              # not this database (a new or cleared one)
+        now, cid = now_iso(), lot["consumable_id"]
+
+        def config(field, old, new):
+            conn.execute("INSERT INTO config_log (area,key,field,old_value,new_value,changed_by,changed_at) VALUES ('inventory_item',?,?,?,?,?,?)",
+                         (lot["item"], "Lot %s: %s" % (PKG005_LOT, field), old, new, who, now))
+        stock = {s["location"]: s["on_hand"] for s in conn.execute("SELECT location, on_hand FROM consumable_stock WHERE consumable_id=? AND ABS(on_hand) > 1e-9", (cid,))}
+        uses = conn.execute("SELECT * FROM lot_uses WHERE lot_id=? AND qty>0 ORDER BY id DESC", (lot["id"],)).fetchall()
+        counts = [u for u in uses if not u["ref"] and (u["reason"] or "").startswith("Stocktake count")]
+        lots = conn.execute("SELECT COUNT(*) n FROM consumable_lots WHERE consumable_id=?", (cid,)).fetchone()["n"]
+        problems = [text for ok, text in (
+            (lot["item_number"] == "PKG-005", "the item number is %s, not PKG-005" % lot["item_number"]),
+            (lots == 1, "the item has %d lots, not 1" % lots),
+            (lot["qty_received"] == 75 and lot["qty_remaining"] == 0, "the lot has %g received and %g left, not 75 and 0" % (lot["qty_received"], lot["qty_remaining"])),
+            (lot["on_hand"] == 15 and stock == {"Port Edward Facility": 15}, "the stock is %g (%s), not 15 at Port Edward Facility only"
+             % (lot["on_hand"], ", ".join("%s: %g" % x for x in sorted(stock.items())) or "none")),
+            (sum(u["qty"] for u in uses) == 75, "the recorded uses add up to %g, not 75" % sum(u["qty"] for u in uses)),
+            (sum(u["qty"] for u in counts) >= 30, "only %g of the recorded use comes from stocktake counts, 30 is needed" % sum(u["qty"] for u in counts))) if not ok]
+        if problems:
+            config("one-time correction NOT applied (nothing was changed)", None, "; ".join(problems))
+            logger.warning("The one-time correction of lot %s was not applied: %s", PKG005_LOT, "; ".join(problems))
+            return
+
+        def record(event, field, old, new):
+            conn.execute("INSERT INTO consumable_lot_log (lot_id,event,detail,reason,user_name,created_at) VALUES (?,?,?,?,?,?)",
+                         (lot["id"], event, "%s: %s -> %s" % (field, old, new), reason, who, now))
+            if lot["receipt_id"]:
+                conn.execute("INSERT INTO receipt_log (receipt_id,field,old_value,new_value,reason,user_name,created_at) VALUES (?,?,?,?,?,?,?)",
+                             (lot["receipt_id"], "Lot %s: %s" % (PKG005_LOT, field), old, new, reason, who, now))
+            config(field, old, new)
+        left = 30.0
+        for u in counts:
+            if left <= 1e-9:
+                break
+            back = min(u["qty"], left)
+            if back >= u["qty"]:
+                conn.execute("DELETE FROM lot_uses WHERE id=?", (u["id"],))
+            else:
+                conn.execute("UPDATE lot_uses SET qty=? WHERE id=?", (u["qty"] - back, u["id"]))
+            record("use_reversed", "Quantity used by '%s' recorded %s (%s)" % (u["reason"], u["created_at"], lot["unit"]), "%g" % u["qty"], "%g" % (u["qty"] - back))
+            left -= back
+        conn.execute("UPDATE consumable_lots SET qty_received=60, qty_remaining=15 WHERE id=?", (lot["id"],))
+        record("receipt_corrected", "Quantity received (%s)" % lot["unit"], "75", "60")
+        record("receipt_corrected", "Quantity left in the lot (%s)" % lot["unit"], "0", "15")
+        record("receipt_corrected", "On hand at Port Edward Facility but not in a lot (%s)" % lot["unit"], "15", "0")
+        logger.info("Lot %s corrected once: received 75 -> 60, left 0 -> 15", PKG005_LOT)
+    run_once(conn, "pkg005_lot_correction_20261216", apply)
 
 
 def ensure_suppliers(conn):
