@@ -52,16 +52,16 @@ def section(rep, key):
 
 
 def rows(rep, key):
-    """The rows as dicts. In a grouped section only the innermost rows, each with the names of its groups ("Species", "Location", "Site")."""
+    """The rows as dicts. In a grouped section only the innermost rows, each with the names of its groups filled in."""
     s = section(rep, key)
     labels = [c["label"] for c in s["columns"]]
     if "levels" not in s:
         return [dict(zip(labels, r)) for r in s["rows"]]
-    names, path, out = [n.strip() for n in labels[0].split("/")], {}, []
+    path, out = {}, []
     for level, r in zip(s["levels"], s["rows"]):
-        path[level] = r[0]
+        path[level] = r[level] or path[level]
         if level == s["depth"]:
-            out.append(dict(zip(labels[1:], r[1:]), **{n[0].upper() + n[1:]: path[i] for i, n in enumerate(names)}))
+            out.append(dict(zip(labels, r), **{labels[i]: path[i] for i in range(level + 1)}))
     return out
 
 
@@ -169,18 +169,19 @@ def test_groups_add_up_to_the_totals_and_every_number_has_its_text(admin):
     assert len(groups) == len(set(groups))
 
 
-def test_feedstock_nests_species_location_site_and_finished_goods_sku_location_with_subtotals():
-    rows, levels = K.report_tree({("Sugar", "Dock", "B", "Hold"): [1, 50.0], ("Giant", "Dock", "A", "In stock"): [2, 900.0], ("Sugar", "Dock", "A", "In stock"): [3, 100.0], ("Sugar", "Cold", "A", "WIP"): [4, 7.0]})
+def test_each_group_has_its_own_column_with_subtotals_and_a_name_is_written_once():
+    rows, levels = K.report_tree({("Sugar", "Dock", "B", "Hold"): [1, 50.0], ("Giant", "Dock", "A", "In stock"): [2, 900.0], ("Sugar", "Dock", "A", "In stock"): [3, 100.0], ("Sugar", "Cold", "A", "WIP"): [4, 7.0], ("Sugar", "Dock", "A", "WIP"): [1, 20.0]})
     assert list(zip(levels, rows)) == [
-        (0, ["Giant", None, 2, 900.0]), (1, ["Dock", None, 2, 900.0]), (2, ["A", "In stock", 2, 900.0]),
-        (0, ["Sugar", None, 8, 157.0]), (1, ["Cold", None, 4, 7.0]), (2, ["A", "WIP", 4, 7.0]),
-        (1, ["Dock", None, 4, 150.0]), (2, ["A", "In stock", 3, 100.0]), (2, ["B", "Hold", 1, 50.0])]
+        (0, ["Giant", None, None, None, 2, 900.0]), (1, [None, "Dock", None, None, 2, 900.0]), (2, [None, None, "A", "In stock", 2, 900.0]),
+        (0, ["Sugar", None, None, None, 9, 177.0]), (1, [None, "Cold", None, None, 4, 7.0]), (2, [None, None, "A", "WIP", 4, 7.0]),
+        (1, [None, "Dock", None, None, 5, 170.0]), (2, [None, None, "A", "In stock", 3, 100.0]), (2, [None, None, None, "WIP", 1, 20.0]),
+        (2, [None, None, "B", "Hold", 1, 50.0])]
 
 
 def test_the_columns_of_the_two_grouped_sections(admin):
     rep = report(admin)
-    assert [c["label"] for c in section(rep, "feedstock")["columns"]] == ["Species / location / site", "Status", "Totes", "Weight (kg)"]
-    assert [c["label"] for c in section(rep, "finishedGoods")["columns"]] == ["SKU / location", "Status", "Units", "Litres"]
+    assert [c["label"] for c in section(rep, "feedstock")["columns"]] == ["Species", "Location", "Site", "Status", "Totes", "Weight (kg)"]
+    assert [c["label"] for c in section(rep, "finishedGoods")["columns"]] == ["SKU", "Location", "Status", "Units", "Litres"]
 
 
 # ---- a past day ----
@@ -407,7 +408,11 @@ def test_no_cost_is_said_and_left_out_and_negative_stock_is_flagged(srv, admin):
 
 def test_cip_agents_are_marked_and_packaging_is_apart(admin):
     rep = report(admin)
-    assert "CIP Acid (CIP)" in [r["Item"] for r in rows(rep, "reagents")]
+    names = [r["Item"] for r in rows(rep, "reagents")]
+    cip = [n.endswith(" (CIP)") for n in names]
+    assert "CIP Acid (CIP)" in names and cip == sorted(cip) and not cip[0]                     # the reagents come first, then the CIP agents
+    js = open(os.path.join(K.PUBLIC_DIR, "app.js"), encoding="utf-8").read().split("async function pageConsumables")[1].split("\nasync function")[0]
+    assert "(a.isCipAgent ? 1 : 0) - (b.isCipAgent ? 1 : 0)" in js                              # and so on Inventory Items
     assert "New 1,000 L IBC Tote" in [r["Item"] for r in rows(rep, "packaging")]
 
 
@@ -450,7 +455,7 @@ def test_pdf_excel_and_csv_hold_the_numbers_of_the_screen(past):
         body = table[at + 2:at + 2 + len(sec["rows"])]
         for got, raw, text in zip(body, sec["rows"], sec["text"]):
             shown = [K.report_value(c["kind"], v) for c, v in zip(sec["columns"], raw)]
-            assert [float(g) if isinstance(v, (int, float)) else g.strip() for g, v in zip(got, shown)] == [t if v is None else v for v, t in zip(shown, text)]
+            assert [float(g) if isinstance(v, (int, float)) else g for g, v in zip(got, shown)] == [t if v is None else v for v, t in zip(shown, text)]
         for raw, text in list(zip(sec["rows"], sec["text"])) + ([(sec["total"], sec["totalText"])] if sec["total"] else []):
             for c, v, t in zip(sec["columns"], raw, text):
                 v = K.report_value(c["kind"], v)

@@ -4955,9 +4955,9 @@ class PdfBuilder:
             cells = []
             for ci, c in enumerate(row):
                 txt, st = (c if isinstance(c, tuple) else (c, {}))
-                bold, indent = st.get("bold", bold_first and ci == 0), st.get("indent", 0)
+                bold = st.get("bold", bold_first and ci == 0)
                 fill = st.get("fill") if ci == 0 else fill                # the first cell's fill colours the whole row
-                cells.append((pdf_wrap("-" if txt in (None, "") else txt, widths[ci] - 2 * pad - indent, size, bold), bold, st.get("color", (0.1, 0.1, 0.1)), indent))
+                cells.append((pdf_wrap("-" if txt in (None, "") else txt, widths[ci] - 2 * pad, size, bold), bold, st.get("color", (0.1, 0.1, 0.1))))
             h = max(len(c[0]) for c in cells) * lh + 2 * pad - 1
             if self.y + h > self.H - self.M - 18:
                 self.add_page()
@@ -4965,9 +4965,9 @@ class PdfBuilder:
             if fill or (zebra and ri % 2 == 1):
                 self.rect(self.M, self.y, sum(widths), h, fill=fill or (0.965, 0.975, 0.972))
             x = self.M
-            for (lines, bold, color, indent), w, a in zip(cells, widths, aligns):
+            for (lines, bold, color), w, a in zip(cells, widths, aligns):
                 for li, ln in enumerate(lines):
-                    self.text(x + pad + indent, self.y + pad + size - 1.2 + li * lh, ln, size, bold, color, a, w - 2 * pad - indent)
+                    self.text(x + pad, self.y + pad + size - 1.2 + li * lh, ln, size, bold, color, a, w - 2 * pad)
                 x += w
             self.y += h
             self.hline(self.M, self.M + sum(widths), self.y, self.LINE, 0.4)
@@ -19755,7 +19755,7 @@ def _fmtval(v):
 # cellXfs style indices (see STYLES_XML): 0 default, 1 title, 2 section bar,
 # 3 col header, 4 #,##0, 5 #,##0.0, 6 #,##0.000, 7 bold label, 8 grey note,
 # 9 col header (right), 10 $#,##0.00, 11 $#,##0.00## (a unit cost keeps up to four decimals),
-# 12 $#,##0, 13 text right, 14 bold #,##0, 15 bold indent 1, 16 indent 1, 17 indent 2, 18 bold $#,##0.
+# 12 $#,##0, 13 text right, 14 bold #,##0, 15 bold $#,##0.
 STYLES_XML = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
     '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
@@ -19785,7 +19785,7 @@ STYLES_XML = (
     '<border><left/><right/><top/><bottom style="thin"><color rgb="FF15564F"/></bottom><diagonal/></border>'
     '</borders>'
     '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-    '<cellXfs count="19">'
+    '<cellXfs count="16">'
     '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
     '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
     '<xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>'
@@ -19801,9 +19801,6 @@ STYLES_XML = (
     '<xf numFmtId="169" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
     '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="right"/></xf>'
     '<xf numFmtId="164" fontId="3" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/>'
-    '<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" indent="2"/></xf>'
-    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="left" indent="2"/></xf>'
-    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="left" indent="4"/></xf>'
     '<xf numFmtId="169" fontId="3" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/>'
     '</cellXfs>'
     '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
@@ -20070,19 +20067,21 @@ def report_cell(kind, v):
 
 
 def report_tree(groups):
-    """Rows for a first column that nests its groups. groups: {(outer, ..., inner, status): [count, amount]}. Every outer group gets a heading row with its subtotals;
-    the inner one carries the status. Returns (rows [name, status, count, amount], the level of each row: 0 = outermost)."""
-    rows, levels, path = [], [], ()
+    """Nested groups, one column per group. groups: {(outer, ..., inner, status): [count, amount]}. Every outer group gets a heading row with its name in its own column
+    and its subtotals; the inner group and its statuses follow, the inner name written once for all its statuses. Returns (rows [outer, ..., status, count, amount],
+    the level of each row: 0 = outermost heading, the last = a status row)."""
+    rows, levels, path, inner = [], [], (), None
     for key, g in sorted(groups.items(), key=lambda x: [s.lower() for s in x[0]]):
         names = key[:-1]
         for d in range(len(names) - 1):
             if path[:d + 1] != names[:d + 1]:
                 path = names[:d + 1]
                 inside = [v for k, v in groups.items() if k[:d + 1] == path]
-                rows.append([names[d], None, sum(v[0] for v in inside), round(sum(v[1] for v in inside), 1)])
+                rows.append([None] * d + [names[d]] + [None] * (len(key) - d - 1) + [sum(v[0] for v in inside), round(sum(v[1] for v in inside), 1)])
                 levels.append(d)
-        rows.append([names[-1], key[-1], g[0], round(g[1], 1)])
+        rows.append([None] * (len(names) - 1) + [None if names == inner else names[-1], key[-1], g[0], round(g[1], 1)])
         levels.append(len(names) - 1)
+        inner = names
     return rows, levels
 
 
@@ -20283,8 +20282,8 @@ def ending_balance_report(conn, query):
     if unweighed:
         notes.append("%d tote(s) have no weight recorded: they are counted in Totes and add nothing to the weight." % unweighed)
     sections.append({"key": "feedstock", "title": "Feedstock" + estimate, "available": known, "estimated": estimated,
-                     "columns": [col("Species / location / site", width=40), col("Status", width=16), col("Totes", "int", 10), col("Weight (kg)", "hundred", 14)],
-                     "rows": rows, "levels": levels, "depth": 2, "total": ["Total", None, totes, kg] if known else None, "notes": notes})
+                     "columns": [col("Species", width=18), col("Location", width=24), col("Site", width=24), col("Status", width=16), col("Totes", "int", 10), col("Weight (kg)", "hundred", 14)],
+                     "rows": rows, "levels": levels, "depth": 2, "total": ["Total", None, None, None, totes, kg] if known else None, "notes": notes})
     tiles.append({"label": "Feedstock", "value": report_cell("hundred", kg) + " kg" if known else "Not available", "sub": "%s%s totes" % (tile_sub, report_cell("int", totes)) if known else ""})
 
     # 2) + 3) packaging and reagents
@@ -20294,7 +20293,7 @@ def ending_balance_report(conn, query):
     later = {r["cid"]: r["d"] for r in conn.execute("SELECT consumable_id cid, SUM(delta) d FROM consumable_txns WHERE created_at>? GROUP BY consumable_id", (end,))}
     moved = {r["cid"] for r in conn.execute("SELECT DISTINCT consumable_id cid FROM consumable_txns WHERE created_at<=?", (end,))}
     parts = {True: [], False: []}
-    for c in conn.execute("SELECT * FROM consumables ORDER BY name COLLATE NOCASE"):
+    for c in conn.execute("SELECT * FROM consumables ORDER BY COALESCE(is_cip_agent,0), name COLLATE NOCASE"):          # reagents, then the CIP agents (as on Inventory Items)
         on_hand = round((c["on_hand"] or 0) - (later.get(c["id"]) or 0), 6) + 0.0
         if (c["id"] not in costs) if recorded else (not on_hand and c["id"] not in moved):
             continue                                                  # the item did not exist yet on that day (or, before the history, never held stock by then)
@@ -20331,8 +20330,8 @@ def ending_balance_report(conn, query):
     notes = ["Estimate, not a recorded balance: exact balances start on %s. Worked back from the run, shipment and disposal dates, the unit changes, the release audit trail and"
              " the move log. A change that was never logged is missing." % since] if estimated else ([] if known else [missing])
     sections.append({"key": "finishedGoods", "title": "Finished goods" + estimate, "available": known, "estimated": estimated,
-                     "columns": [col("SKU / location", width=40), col("Status", width=16), col("Units", "int", 10), col("Litres", "hundred", 14)],
-                     "rows": rows, "levels": levels, "depth": 1, "total": ["Total", None, units, litres] if known else None, "notes": notes})
+                     "columns": [col("SKU", width=34), col("Location", width=24), col("Status", width=16), col("Units", "int", 10), col("Litres", "hundred", 14)],
+                     "rows": rows, "levels": levels, "depth": 1, "total": ["Total", None, None, units, litres] if known else None, "notes": notes})
     tiles.append({"label": "Finished goods", "value": report_cell("hundred", litres) + " L" if known else "Not available", "sub": "%s%s units" % (tile_sub, report_cell("int", units)) if known else ""})
 
     # 5) write-offs, year to date, by the date of the disposal
@@ -20383,7 +20382,7 @@ def report_pdf(rep, auto_print=False):
             rows = []
             for n, (texts, raw) in enumerate(zip(s["text"], s["rows"])):
                 look = {} if not levels else {"bold": levels[n] < s["depth"], "fill": pdf.TEAL_LIGHT if levels[n] == 0 else None}
-                rows.append([(t or " ", dict(look, indent=14 * levels[n] if levels and i == 0 else 0, **red(v))) for i, (t, v) in enumerate(zip(texts, raw))])
+                rows.append([(t or " ", dict(look, **red(v))) for t, v in zip(texts, raw)])
             if s["totalText"]:
                 rows.append([(t or " ", {"bold": True}) for t in s["totalText"]])
             pdf.table([c["label"] for c in s["columns"]], rows, [c["width"] for c in s["columns"]], ["l" if c["kind"] == "text" else "r" for c in s["columns"]], zebra=not levels)
@@ -20397,7 +20396,7 @@ def report_pdf(rep, auto_print=False):
 def report_xlsx(rep):
     """A Summary sheet (the tiles) and one sheet per section, with real numbers."""
     style = {"int": 4, "hundred": 4, "qty": 6, "cost": 11, "money": 12}
-    bold = {"int": 14, "hundred": 14, "money": 18}
+    bold = {"int": 14, "hundred": 14, "money": 15}
 
     def cell(kind, v, text, styles):
         v = report_value(kind, v)
@@ -20423,12 +20422,8 @@ def report_xlsx(rep):
         s.row([("t", rep["subtitle"], 8)])
         s.row([("t", c["label"], 3 if c["kind"] == "text" else 9) for c in cols])
         for i, (texts, raw) in enumerate(zip(sec["text"], sec["rows"])):
-            level = sec["levels"][i] if sec.get("levels") else None
-            heading = level is not None and level < sec["depth"]
-            cells = [cell(c["kind"], v, t, bold if heading else {}) for c, t, v in zip(cols, texts, raw)]
-            if level is not None:
-                cells[0] = ("t", texts[0], (7, 15)[level] if heading else (0, 16, 17)[level])          # a real Excel indent, so the name itself has no spaces in it
-            s.row(cells)
+            heading = bool(sec.get("levels")) and sec["levels"][i] < sec["depth"]
+            s.row([("t", t, 7) if heading and c["kind"] == "text" else cell(c["kind"], v, t, bold if heading else {}) for c, t, v in zip(cols, texts, raw)])
         if sec["total"]:
             s.row([None if v is None else (("t", v, 7) if i == 0 else cell(cols[i]["kind"], v, "", bold)) for i, v in enumerate(sec["total"])])
         elif sec["available"] and not sec["rows"]:
@@ -20451,10 +20446,8 @@ def report_csv(rep):
         w.writerow([s["title"]])
         w.writerow([c["label"] for c in s["columns"]])
         kinds = [c["kind"] for c in s["columns"]]
-        for i, (texts, raw) in enumerate(zip(s["text"], s["rows"])):
-            line = [safe(t if v is None else report_value(k, v)) for k, t, v in zip(kinds, texts, raw)]
-            line[0] = ("    " * s["levels"][i] if s.get("levels") else "") + str(line[0])
-            w.writerow(line)
+        for texts, raw in zip(s["text"], s["rows"]):
+            w.writerow([safe(t if v is None else report_value(k, v)) for k, t, v in zip(kinds, texts, raw)])
         if s["total"]:
             w.writerow([safe(v if i == 0 else report_value(kinds[i], v)) for i, v in enumerate(s["total"])])
         for note in s["notes"]:

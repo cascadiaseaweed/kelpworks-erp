@@ -7126,7 +7126,7 @@ async function pageConsumables(v) {
   function draw() {
     host.innerHTML = '';
     const containers = r.consumables.filter(c => c.isContainer);
-    const reagents = r.consumables.filter(c => !c.isContainer);
+    const reagents = r.consumables.filter(c => !c.isContainer).sort((a, b) => (a.isCipAgent ? 1 : 0) - (b.isCipAgent ? 1 : 0));          // reagents first, then the CIP agents (each by name)
     host.append(el('div', { class: 'page-head' }, el('h2', {}, 'Reagents'),
       el('div', { class: 'actions' }, el('button', { onclick: addConsumable }, '+ Add reagent'))));
     host.append(itemsTable(reagents, { history: true, showType: true, showMaker: 'full', showSds: true }));
@@ -8206,7 +8206,7 @@ function drawReport(host, rep) {
       const numeric = s.columns.map(c => c.kind !== 'text');
       const rows = s.text.map((r, ri) => r.map((t, i) => (numeric[i] && s.rows[ri][i] < 0 ? el('span', { class: 'report-neg' }, t) : t)));
       const tbl = s.available && rows.length ? table(s.columns.map(c => c.label), rows, numeric) : null;
-      if (tbl && s.levels) {                                        // one column of nested groups (species > location > site, SKU > location): indented, headings bold
+      if (tbl && s.levels) {                                        // nested groups, one column each (species > location > site > status, SKU > location > status): headings bold with subtotals
         tbl.classList.add('report-tree');
         tbl.querySelectorAll('tbody tr').forEach((tr, i) => tr.classList.add('lvl-' + s.levels[i], s.levels[i] < s.depth ? 'report-head' : 'report-leaf'));
       }
