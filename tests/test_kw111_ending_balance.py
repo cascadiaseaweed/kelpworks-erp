@@ -1,7 +1,7 @@
 """KW-111: the Reports tab is a report picker whose first report is the Ending Balance Report -- the inventory held at the end of one day.
 
 Decisions N. Wrana 2026-12-16: one As of date; a history of every change to a tote, a finished-goods lot and a unit cost is kept from release on (triggers,
-`balance_history`), so balances are exact from then; earlier days show packaging, reagents and write-offs only; a change counts from the day it was ENTERED;
+`balance_history`), so balances are exact from then; on earlier days feedstock and finished goods are a marked estimate; a change counts from the day it was ENTERED;
 the day ends at midnight Pacific; write-offs cover January 1 to the As of date; Print / PDF / Excel / CSV hold the screen's numbers.
 """
 import csv
@@ -215,19 +215,147 @@ def test_a_change_late_in_the_evening_belongs_to_that_pacific_day(past):
     sql(s, "UPDATE balance_history SET at='2026-03-15T20:00:00Z' WHERE at='2026-03-16T07:00:00Z'")
 
 
-def test_a_day_before_the_history_says_so_everywhere_and_never_shows_todays_stock(past):
+def test_a_day_before_the_history_is_marked_as_an_estimate_everywhere(past):
     s, a, _ = past
     rep = report(a, "2026-02-27")
-    for key in ("feedstock", "finishedGoods"):
+    for key, name in (("feedstock", "Feedstock (estimate)"), ("finishedGoods", "Finished goods (estimate)")):
         sec = section(rep, key)
-        assert not sec["available"] and sec["rows"] == [] and sec["total"] is None and "Not available before 2026-03-01" in sec["notes"][0]
-    assert all(t["value"] == "Not available" for t in rep["tiles"] if t["label"] in ("Feedstock", "Finished goods"))
+        assert sec["title"] == name and sec["estimated"] and "exact balances start on 2026-03-01" in sec["notes"][0]
+    assert all(t["sub"].startswith("estimate, ") for t in rep["tiles"] if t["label"] in ("Feedstock", "Finished goods"))
+    assert "ESTIMATES" in rep["note"] and "ESTIMATES" not in report(a, DAY1)["note"]
+    assert not any("estimate" in x["title"] for x in report(a, DAY1)["sections"])
     citric = next(r for r in rows(rep, "reagents") if r["Item"] == "Citric Acid")
     assert citric["Unit cost"] is not None and any("2026-03-01" in n for n in section(rep, "reagents")["notes"])
-    text = a.get(URL + "/csv?asOf=2026-02-27").text
-    assert text.count("Not available before 2026-03-01") == 2
-    pdf = " ".join(pdf_words(a.get(URL + "/pdf?asOf=2026-02-27").body))
-    assert pdf.count("Not available before 2026-03-01") == 2
+    book = zipfile.ZipFile(io.BytesIO(a.get(URL + "/xlsx?asOf=2026-02-27").body)).read("xl/workbook.xml").decode()
+    for text in (a.get(URL + "/csv?asOf=2026-02-27").text, " ".join(pdf_words(a.get(URL + "/pdf?asOf=2026-02-27").body)).title().replace("Estimate", "estimate"), book):
+        assert "Feedstock (estimate)" in text and "Finished Goods (estimate)" in text.replace("goods", "Goods")
+
+
+# ---- the estimate for days before the history ----
+@pytest.fixture(scope="module")
+def older():
+    """Records dated through 2026, in a database whose history only begins on 1 December 2026."""
+    with Server() as s:
+        a = s.admin_client()
+        qm = s.make_user(role="user", isQualityManager=True, isProductionManager=True)[0]
+        sql(s, "DELETE FROM tote_lots")
+        ids = harvest_totes(a, 5, date="2026-03-01")
+        for i, day in enumerate(("2026-03-05",) * 4 + ("2026-06-01",)):
+            sql(s, "UPDATE tote_lots SET received_date=? WHERE id=?", (day, ids[i]))
+        rid, f = finalize_run(a, ids[:2], pack=(("New 1,000 L IBC Tote", 10),))                # run date 2026-05-04
+        assert f.ok, f.text
+        at = lambda table, column, when, since: sql(s, "UPDATE %s SET %s=? WHERE id>?" % (table, column), (when, since))
+        top = lambda table: sql(s, "SELECT COALESCE(MAX(id),0) FROM " + table)[0][0]
+        at("tote_stability_log", "created_at", "2026-04-20T20:00:00Z", 0)                        # the totes were locked to the run on 20 April
+        at("release_events", "created_at", "2026-05-04T22:00:00Z", 0)
+        n = top("release_events")
+        # released 10 May, 4 units moved 1 June, 3 shipped 10 July, 1 lost 1 August, the moved lot disposed 1 September
+        sql(s, "UPDATE fg_lots SET status='on_hand' WHERE run_id=?", (rid,))
+        sql(s, "UPDATE production_runs SET release_state='released' WHERE id=?", (rid,))
+        sql(s, "INSERT INTO release_events (run_id, event_type, detail, created_at, entry_hash) VALUES (?, 'released', '{}', '2026-05-10T20:00:00Z', 'x')", (rid,))
+        lot = lots_of(s, rid)[0]["id"]
+        assert a.post("/api/locations", {"name": "Port Alberni"}).status in (200, 201, 409)
+        assert a.post("/api/fg/%d/move" % lot, {"toLocation": "Port Alberni", "qty": 4, "date": "2026-06-01"}).ok
+        cust = next(c for c in a.post("/api/customers", {"name": "Buyer"}).json["customers"] if c["name"] == "Buyer")["id"]
+        r = a.post("/api/shipments", {"customerId": cust, "shipDate": "2026-07-10", "lines": [{"fgLotId": lot, "qty": 3}]})
+        assert r.ok, r.text
+        n = top("release_events")
+        reason = next(x for x in a.get("/api/fg-adjust-reasons").json["reasons"] if x["key"] == "count")["id"]
+        r = qm.put("/api/fg/%d" % lot, {"qty": 2, "reasonId": reason, "note": "count"})
+        assert r.ok, r.text
+        at("release_events", "created_at", "2026-08-01T20:00:00Z", n)
+        child = [x for x in lots_of(s, rid) if x["id"] != lot][0]["id"]
+        assert a.post("/api/dispose", {"type": "fg", "itemIds": [child], "reason": "leak", "date": "2026-09-01"}).ok
+        # a tote: on hold from 1 July, moved on 1 August; another disposed on 1 October
+        n = top("tote_stability_log")
+        assert a.post("/api/totes/hold", {"ids": [ids[2]], "hold": True, "reason": "smell"}).ok
+        at("tote_stability_log", "created_at", "2026-07-01T20:00:00Z", n)
+        sql(s, "UPDATE tote_lots SET location='Port Alberni' WHERE id=?", (ids[2],))
+        sql(s, "INSERT INTO location_moves (entity_type, entity_id, lot, from_location, to_location, moved_date, created_at) VALUES ('tote', ?, 'x', 'Cold', 'Port Alberni', '2026-08-01', '2026-08-01T20:00:00Z')", (ids[2],))
+        assert a.post("/api/dispose", {"type": "tote", "itemIds": [ids[3]], "reason": "spoiled", "date": "2026-10-01"}).ok
+        for table in ("location_moves", "shipments", "disposals"):
+            sql(s, "UPDATE %s SET created_at='2026-11-01T00:00:00Z'" % table)
+        # the history begins: keep only the picture of now
+        sql(s, "DELETE FROM balance_history")
+        s.restart()
+        sql(s, "UPDATE balance_history SET at='2026-12-01T20:00:00Z'")
+        yield s, s.admin_client()
+
+
+def totes_on(a, day):
+    out = {}
+    for r in rows(report(a, day), "feedstock"):
+        out[(r["Status"], r["Location"])] = out.get((r["Status"], r["Location"]), 0) + r["Totes"]
+    return out
+
+
+def fg_on(a, day):
+    return {(r["Status"], r["Location"]): r["Units"] for r in rows(report(a, day), "finishedGoods")}
+
+
+def test_the_estimate_puts_totes_back_by_their_dates(older):
+    s, a = older
+    assert totes_on(a, "2026-03-04") == {}                                                     # nothing received yet
+    assert totes_on(a, "2026-03-05") == {("In stock", "Cold"): 4}
+    assert totes_on(a, "2026-04-25") == {("WIP", "Cold"): 2, ("In stock", "Cold"): 2}           # locked to the run, not processed yet
+    assert totes_on(a, "2026-05-04") == {("In stock", "Cold"): 2}                              # used on the run date
+    assert totes_on(a, "2026-06-01") == {("In stock", "Cold"): 3}                              # the fifth tote arrives
+    assert totes_on(a, "2026-07-15") == {("Hold", "Cold"): 1, ("In stock", "Cold"): 2}
+    assert totes_on(a, "2026-08-01") == {("Hold", "Port Alberni"): 1, ("In stock", "Cold"): 2}
+    assert totes_on(a, "2026-10-01") == {("Hold", "Port Alberni"): 1, ("In stock", "Cold"): 1}
+
+
+def test_the_estimate_puts_finished_goods_back_by_their_dates(older):
+    s, a = older
+    home, away = "Port Edward Facility", "Port Alberni"
+    assert fg_on(a, "2026-05-03") == {}
+    assert fg_on(a, "2026-05-04") == {("Pending release", home): 10}
+    assert fg_on(a, "2026-05-10") == {("On hand", home): 10}
+    assert fg_on(a, "2026-06-01") == {("On hand", home): 6, ("On hand", away): 4}
+    assert fg_on(a, "2026-07-10") == {("On hand", home): 3, ("On hand", away): 4}
+    assert fg_on(a, "2026-08-01") == {("On hand", home): 2, ("On hand", away): 4}
+    assert fg_on(a, "2026-09-01") == {("On hand", home): 2}
+
+
+def test_the_estimate_meets_the_exact_balance_where_the_history_begins(older):
+    s, a = older
+    for look in (totes_on, fg_on):
+        assert look(a, "2026-11-30") == look(a, "2026-12-01")
+    assert not section(report(a, "2026-12-01"), "feedstock")["estimated"]
+
+
+def test_a_status_whose_change_was_never_logged_stays_as_the_first_picture_shows_it(older):
+    s, a = older
+    run = sql(s, "SELECT MIN(run_id) FROM fg_lots")[0][0]
+    lot = sql(s, "SELECT fg_lot_number FROM fg_lots WHERE run_id=? AND qty>0", (run,))[0][0]
+    sql(s, "INSERT INTO release_events (run_id, event_type, detail, created_at, entry_hash) VALUES (?, 'fg_lot_edited', ?, '2026-10-05T20:00:00Z', 'y')",
+        (run, '{"lot": "%s", "changes": {"status": {"from": "on_hand", "to": "hold"}}}' % lot))
+    try:
+        assert fg_on(a, "2026-10-10") == {("On hand", "Port Edward Facility"): 2}             # it is on hand when the history begins and no release from hold is logged
+    finally:
+        sql(s, "DELETE FROM release_events WHERE entry_hash='y'")
+
+
+def test_a_used_tote_with_no_date_is_left_out_and_counted(older):
+    s, a = older
+    tote = sql(s, "SELECT id, run_id FROM tote_lots WHERE status='consumed' LIMIT 1")[0]
+    sql(s, "UPDATE tote_lots SET run_id=NULL WHERE id=?", (tote[0],))
+    try:
+        rep = report(a, "2026-03-10")
+        assert total(rep, "feedstock", "Totes") == 3 and any("1 used tote(s) have no production date" in n for n in section(rep, "feedstock")["notes"])
+    finally:
+        sql(s, "UPDATE tote_lots SET run_id=? WHERE id=?", (tote[1], tote[0]))
+
+
+def test_the_status_of_a_lot_follows_its_release_events():
+    f = K.release_status_at
+    hold = ("fg_lot_edited", {"lot": "A", "changes": {"status": {"from": "on_hand", "to": "hold"}}})
+    assert f([], False, "A") == "pending_release" and f([], True, "A") == "on_hand"
+    assert (f([("released", {}), hold], False, "A"), f([("released", {}), hold], False, "B")) == ("hold", "on_hand")
+    assert f([("released", {}), ("amendment_opened", {})], False, "A") == "hold"
+    assert f([("released", {}), ("amendment_opened", {}), ("amendment_cancelled", {})], False, "A") == "on_hand"
+    assert f([("released", {}), ("amendment_opened", {}), ("amendment_submitted", {})], False, "A") == "pending_release"
+    assert f([("release_rejected", {})], False, "A") == "hold" and f([("release_rejected", {}), ("reopened", {})], False, "A") == "pending_release"
 
 
 def test_write_offs_cover_the_year_to_date_only(past):

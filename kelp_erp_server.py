@@ -20052,6 +20052,139 @@ def balances_at(conn, kind, end):
                         " WHERE h.gone=0 ORDER BY h.ref_id", (kind, end)).fetchall()
 
 
+def pacific_day_of(stamp):
+    """The Pacific calendar day of a stored UTC timestamp; a plain date is returned as it is."""
+    if not stamp or len(stamp) <= 10:
+        return stamp or None
+    return pacific_time(datetime.datetime.fromisoformat(stamp[:19])).date().isoformat()
+
+
+def first_balances(conn, kind, start):
+    """Every record of a kind as the history found it when it began (its starting picture)."""
+    limit = (datetime.datetime.fromisoformat(start.rstrip("Z")) + datetime.timedelta(seconds=10)).isoformat() + "Z"          # the picture is written within one start-up
+    return conn.execute("SELECT * FROM balance_history WHERE id IN (SELECT MIN(id) FROM balance_history WHERE kind=? GROUP BY ref_id) AND at<=? AND gone=0"
+                        " ORDER BY ref_id", (kind, limit)).fetchall()
+
+
+def estimated_totes(conn, day, end, start):
+    """KW-111: the totes on a day BEFORE the balance history began, worked back from its starting picture. A tote was there from its received (else harvest) date, a
+    pre-processing output from the day its batch was completed; it left on its run date, its batch's completion or its disposal date. Location, status and
+    stabilization are put back with the move log and the Feedstock Stability log. Returns (rows shaped like balances_at, used totes with no date to go by)."""
+    info = {r["id"]: r for r in conn.execute("SELECT t.id, t.received_date, t.checkin_date, t.created_at, t.disposed_date, r.run_date, r.finalized_at, b.completed_at AS made_at"
+                                             " FROM tote_lots t LEFT JOIN production_runs r ON r.id=t.run_id LEFT JOIN preproc_batches b ON b.id=t.preproc_batch_id")}
+    shredded = {r["tote_lot_id"]: pacific_day_of(r["completed_at"]) for r in conn.execute(
+        "SELECT i.tote_lot_id, b.completed_at FROM preproc_inputs i JOIN preproc_batches b ON b.id=i.batch_id WHERE b.status='completed'")}
+    was = {}                                                          # (tote, field) -> the value before the first change made after the day
+    for r in conn.execute("SELECT tote_lot_id, field, old_value FROM tote_stability_log WHERE field IN ('Status','Location','Stabilization method')"
+                          " AND created_at>? AND created_at<=? ORDER BY id", (end, start)):
+        was.setdefault((r["tote_lot_id"], r["field"]), r["old_value"])
+    moved = {}
+    for r in conn.execute("SELECT entity_id, from_location FROM location_moves WHERE entity_type='tote' AND moved_date>? AND created_at<=? ORDER BY moved_date, id", (day, start)):
+        moved.setdefault(r["entity_id"], r["from_location"])
+    locked = {r["tote_lot_id"] for r in conn.execute("SELECT DISTINCT tote_lot_id FROM tote_stability_log WHERE field='Status' AND new_value='wip' AND created_at<=?", (end,))}
+    out, undated = [], 0
+    for h in first_balances(conn, "tote", start):
+        t = info.get(h["ref_id"])
+        if not t:
+            continue
+        came = pacific_day_of(t["made_at"]) or t["received_date"] or t["checkin_date"] or pacific_day_of(t["created_at"])
+        if came > day:
+            continue
+        if h["status"] in ("consumed", "disposed"):
+            left = t["disposed_date"] if h["status"] == "disposed" else (shredded.get(h["ref_id"]) or t["run_date"] or pacific_day_of(t["finalized_at"]))
+            if not left:
+                undated += 1
+                continue
+            if left <= day:
+                continue
+        row = dict(h)
+        row["status"] = was.get((h["ref_id"], "Status"), h["status"])
+        if row["status"] not in TOTE_BALANCE_STATUS:                  # finalizing a run is not a line in the log: until then the tote was WIP if it was locked, else in stock
+            row["status"] = "wip" if h["ref_id"] in locked else "in_stock"
+        row["location"] = moved.get(h["ref_id"], was.get((h["ref_id"], "Location"), h["location"]))
+        row["stabilization"] = was.get((h["ref_id"], "Stabilization method"), h["stabilization"])
+        out.append(row)
+    return out, undated
+
+
+def release_status_at(events, legacy, lot):
+    """The status a finished-goods lot had after these release events (one run's, oldest first)."""
+    status, own, before = ("on_hand" if legacy else "pending_release"), {}, None
+    for kind, detail in events:
+        if kind == "amendment_opened":
+            before = (status, dict(own))
+            status, own = ("hold" if status == "on_hand" else status), {k: ("hold" if v == "on_hand" else v) for k, v in own.items()}
+        elif kind == "amendment_cancelled" and before:
+            status, own = before
+        elif kind in ("released", "release_rejected", "lab_result_hold", "reopened", "voided", "amendment_submitted"):
+            status, own = {"released": "on_hand", "release_rejected": "hold", "lab_result_hold": "hold"}.get(kind, "pending_release"), {}
+        elif kind == "fg_lot_edited":
+            to = ((detail.get("changes") or {}).get("status") or {}).get("to")
+            if to in FG_BALANCE_STATUS:
+                own[detail.get("lot")] = to
+    return own.get(lot, status)
+
+
+def estimated_fg(conn, day, end, start):
+    """KW-111: the finished goods on a day BEFORE the balance history began: the starting picture of every lot whose run date is not later than the day, plus the
+    units shipped, disposed of or taken off by a unit change after it. Status from the release audit trail, location from the move log, an SKU assigned later
+    undone. Rows shaped like balances_at (one per run, SKU, status and location)."""
+    lots = {r["id"]: r for r in conn.execute("SELECT f.*, r.run_date, r.release_state FROM fg_lots f LEFT JOIN production_runs r ON r.id=f.run_id")}
+    by_number = {r["fg_lot_number"]: i for i, r in lots.items()}
+    back = {}
+    for r in conn.execute("SELECT l.fg_lot_id AS id, SUM(l.qty) AS q FROM shipment_lines l JOIN shipments s ON s.id=l.shipment_id WHERE s.status!='cancelled' AND s.ship_date>?"
+                          " AND s.created_at<=? GROUP BY l.fg_lot_id UNION ALL SELECT entity_id, SUM(qty) FROM disposals WHERE entity_type='fg' AND disposed_date>?"
+                          " AND created_at<=? GROUP BY entity_id", (day, start, day, start)):
+        back[r["id"]] = back.get(r["id"], 0) + (r["q"] or 0)
+    events, legacy, assigned_later, changed_later = {}, set(), set(), set()
+    for e in conn.execute("SELECT run_id, event_type, detail, created_at FROM release_events WHERE created_at<=? ORDER BY id", (start,)):
+        detail = json.loads(e["detail"] or "{}")
+        if e["event_type"] == "legacy_release":
+            legacy.add(e["run_id"])
+        elif e["created_at"] <= end:
+            events.setdefault(e["run_id"], []).append((e["event_type"], detail))
+            continue
+        if e["event_type"] in ("released", "release_rejected", "lab_result_hold", "reopened", "voided", "amendment_opened", "amendment_submitted", "amendment_cancelled") or (
+                e["event_type"] == "fg_lot_edited" and "status" in (detail.get("changes") or {})):
+            changed_later.add(e["run_id"])
+        if e["event_type"] == "fg_lot_sku_assigned":
+            assigned_later.add(detail.get("lot"))
+        elif e["event_type"] == "fg_lot_edited" and "qty" in (detail.get("changes") or {}) and detail.get("lot") in by_number:
+            q, i = detail["changes"]["qty"], by_number[detail["lot"]]
+            back[i] = back.get(i, 0) + num(q.get("from")) - num(q.get("to"))
+    pools = {}                                                        # units split or moved inside one run: {run: {(sku, assigned, litres, status, location): units}}
+    for h in first_balances(conn, "fg", start):
+        f = lots.get(h["ref_id"])
+        if not f or (f["run_date"] or f["produced_date"] or pacific_day_of(f["created_at"])) > day:
+            continue
+        units = (h["qty"] or 0) + back.get(h["ref_id"], 0)
+        if units <= 0:
+            continue
+        later = f["fg_lot_number"] in assigned_later
+        if h["status"] in FG_BALANCE_STATUS and f["run_id"] not in changed_later:
+            status = h["status"]                                      # nothing about its status is logged after the day: it was already what the picture shows
+        elif f["run_id"]:
+            status = release_status_at(events.get(f["run_id"], []), f["run_id"] in legacy or f["release_state"] == "legacy", f["fg_lot_number"])
+        else:
+            status = "on_hand"
+        key =((f["made_as"] or h["sku"]) if later else h["sku"], 0 if later else h["sku_assigned"], h["litres_each"], status, h["location"])
+        pool = pools.setdefault(f["run_id"] or "lot %d" % h["ref_id"], {})
+        pool[key] = pool.get(key, 0) + units
+    for m in conn.execute("SELECT * FROM location_moves WHERE entity_type='fg' AND moved_date>? AND created_at<=? ORDER BY moved_date DESC, id DESC", (day, start)):
+        f = lots.get(m["entity_id"])
+        if not f or f["fg_lot_number"] != m["lot"]:                  # a partial move is logged on both lots, under the number of the one the units left
+            continue
+        pool, left = pools.get(f["run_id"] or "lot %d" % f["id"], {}), m["qty"] or 0
+        for key in [k for k in pool if k[4] == m["to_location"]]:
+            take = min(left, pool[key])
+            if take > 0:
+                pool[key] -= take
+                home = key[:4] + (m["from_location"],)
+                pool[home] = pool.get(home, 0) + take
+                left -= take
+    return [dict(zip(("sku", "sku_assigned", "litres_each", "status", "location"), k), qty=q) for pool in pools.values() for k, q in pool.items() if q > 0]
+
+
 TOTE_BALANCE_STATUS = {"in_stock": "In stock", "wip": "WIP", "hold": "Hold"}                                    # consumed / disposed totes are not inventory
 FG_BALANCE_STATUS = {"pending_release": "Pending release", "on_hand": "On hand", "hold": "Hold"}              # sold / disposed units are not inventory
 WRITE_OFF_TYPES = {"tote": "Tote", "fg": "Finished good", "consumable": "Reagent / packaging"}
@@ -20059,7 +20192,8 @@ WRITE_OFF_TYPES = {"tote": "Tote", "fg": "Finished good", "consumable": "Reagent
 
 def ending_balance_report(conn, query):
     """Inventory at the end of one Pacific day. Totes, finished goods and unit costs come from balance_history; packaging and reagents from the stock
-    ledger (on hand now minus every line entered later). What was not recorded is said, never filled in."""
+    ledger (on hand now minus every line entered later). Before the history began totes and finished goods are an ESTIMATE, and every section, tile and export
+    says so (decision N. Wrana 2026-12-16)."""
     raw = (query.get("asOf", [""])[0] or "").strip()
     now = utcnow()
     today = pacific_time(now).date()
@@ -20075,7 +20209,13 @@ def ending_balance_report(conn, query):
     start = conn.execute("SELECT at FROM balance_history WHERE kind='start' ORDER BY id LIMIT 1").fetchone()
     recorded = bool(start) and end >= start["at"]
     since = pacific_time(datetime.datetime.fromisoformat(start["at"].rstrip("Z"))).date().isoformat() if start else None
-    missing = ("Not available before %s: KelpWorks started keeping this history on that date." % since) if since else "Not available: the balance history has not started."
+    estimated = bool(start) and not recorded
+    known = bool(start)
+    missing = "Not available: the balance history has not started."
+    estimate = " (estimate)" if estimated else ""
+    tile_sub = "estimate, " if estimated else ""
+    totes_then, undated = estimated_totes(conn, day.isoformat(), end, start["at"]) if estimated else (balances_at(conn, "tote", end) if recorded else [], 0)
+    fg_then = estimated_fg(conn, day.isoformat(), end, start["at"]) if estimated else (balances_at(conn, "fg", end) if recorded else [])
     blank = lambda v: (v or "").strip() or "Not recorded"
     sites = {r["code"]: r["name"] for r in conn.execute("SELECT code, name FROM sites")}
     species = {r["code"]: (r["common"] or r["name"]) for r in conn.execute("SELECT * FROM species")}
@@ -20085,7 +20225,7 @@ def ending_balance_report(conn, query):
 
     # 1) feedstock
     groups, unweighed = {}, 0
-    for r in (balances_at(conn, "tote", end) if recorded else []):
+    for r in totes_then:
         if r["status"] not in TOTE_BALANCE_STATUS:
             continue
         key = (blank(sites.get(r["site"], r["site"])), blank(species.get(r["species"], r["species"])), blank(r["location"]), blank(r["stabilization"]), TOTE_BALANCE_STATUS[r["status"]])
@@ -20095,11 +20235,18 @@ def ending_balance_report(conn, query):
         unweighed += 0 if r["qty"] else 1
     rows = [list(k) + [g[0], round(g[1], 1)] for k, g in sorted(groups.items(), key=lambda x: [s.lower() for s in x[0]])]
     totes, kg = sum(r[5] for r in rows), round(sum(r[6] for r in rows), 1)
-    sections.append({"key": "feedstock", "title": "Feedstock", "available": recorded,
+    notes = [] if known else [missing]
+    if estimated:
+        notes.append("Estimate, not a recorded balance: exact balances start on %s. Worked back from the received (or harvest), production, pre-processing and disposal dates and the"
+                     " move and status logs. Weights are the ones on file on %s. A change that was never logged, and a tote deleted before that date, is missing." % (since, since))
+    if undated:
+        notes.append("%d used tote(s) have no production date on file and are left out." % undated)
+    if unweighed:
+        notes.append("%d tote(s) have no weight recorded: they are counted in Totes and add nothing to the weight." % unweighed)
+    sections.append({"key": "feedstock", "title": "Feedstock" + estimate, "available": known, "estimated": estimated,
                      "columns": [col("Site", width=14), col("Species", width=14), col("Location", width=18), col("Stabilization", width=14), col("Status"), col("Totes", "int", 8), col("Weight (kg)", "one", 11)],
-                     "rows": rows, "total": ["Total", None, None, None, None, totes, kg] if recorded else None,
-                     "notes": [missing] if not recorded else (["%d tote(s) have no weight recorded: they are counted in Totes and add nothing to the weight." % unweighed] if unweighed else [])})
-    tiles.append({"label": "Feedstock", "value": report_cell("one", kg) + " kg" if recorded else "Not available", "sub": "%s totes" % report_cell("int", totes) if recorded else ""})
+                     "rows": rows, "total": ["Total", None, None, None, None, totes, kg] if known else None, "notes": notes})
+    tiles.append({"label": "Feedstock", "value": report_cell("one", kg) + " kg" if known else "Not available", "sub": "%s%s totes" % (tile_sub, report_cell("int", totes)) if known else ""})
 
     # 2) + 3) packaging and reagents
     costs = {r["ref_id"]: r["unit_cost"] for r in balances_at(conn, "cost", end)} if recorded else {}
@@ -20133,7 +20280,7 @@ def ending_balance_report(conn, query):
 
     # 4) finished goods
     groups = {}
-    for r in (balances_at(conn, "fg", end) if recorded else []):
+    for r in fg_then:
         if r["status"] not in FG_BALANCE_STATUS or not (r["qty"] or 0) > 0:
             continue
         name = blank(skus.get(r["sku"], r["sku"])) + (" (no SKU yet)" if r["sku_assigned"] == 0 else "")
@@ -20142,10 +20289,12 @@ def ending_balance_report(conn, query):
         g[1] += r["qty"] * (r["litres_each"] or 0)
     rows = [list(k) + [g[0], round(g[1], 1)] for k, g in sorted(groups.items(), key=lambda x: [s.lower() for s in x[0]])]
     units, litres = sum(r[3] for r in rows), round(sum(r[4] for r in rows), 1)
-    sections.append({"key": "finishedGoods", "title": "Finished goods", "available": recorded,
+    notes = ["Estimate, not a recorded balance: exact balances start on %s. Worked back from the run, shipment and disposal dates, the unit changes, the release audit trail and"
+             " the move log. A change that was never logged is missing." % since] if estimated else ([] if known else [missing])
+    sections.append({"key": "finishedGoods", "title": "Finished goods" + estimate, "available": known, "estimated": estimated,
                      "columns": [col("SKU", width=32), col("Status", width=14), col("Location", width=20), col("Units", "int", 9), col("Litres", "one", 11)],
-                     "rows": rows, "total": ["Total", None, None, units, litres] if recorded else None, "notes": [] if recorded else [missing]})
-    tiles.append({"label": "Finished goods", "value": report_cell("one", litres) + " L" if recorded else "Not available", "sub": "%s units" % report_cell("int", units) if recorded else ""})
+                     "rows": rows, "total": ["Total", None, None, units, litres] if known else None, "notes": notes})
+    tiles.append({"label": "Finished goods", "value": report_cell("one", litres) + " L" if known else "Not available", "sub": "%s%s units" % (tile_sub, report_cell("int", units)) if known else ""})
 
     # 5) write-offs, year to date, by the date of the disposal
     jan1 = "%04d-01-01" % day.year
@@ -20156,7 +20305,8 @@ def ending_balance_report(conn, query):
                      "rows": rows, "total": None, "notes": []})
     return {"asOf": day.isoformat(), "subtitle": "As of %s" % day.isoformat(), "fileName": "kelpworks-ending-balance-%s" % day.isoformat(), "tiles": tiles, "sections": sections,
             "note": ("Balances as they stand now: the day is not over. " if end > now.isoformat() + "Z" else "Balances at the end of the day (midnight Pacific). ")
-            + "A change counts from the day it was entered in KelpWorks; write-offs are listed by their disposal date."}
+            + ("Feedstock and finished goods are ESTIMATES: KelpWorks keeps exact balances from %s. " % since if estimated else "")
+            + "A change counts from the day it was entered in KelpWorks%s; write-offs are listed by their disposal date." % (" (an estimate goes by the dates on the records)" if estimated else "")}
 
 
 REPORTS = {"ending-balance": {"title": "Ending Balance Report", "build": ending_balance_report}}
