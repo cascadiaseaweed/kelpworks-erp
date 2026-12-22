@@ -7160,9 +7160,30 @@ def tote_numbers_used(conn, site, species, date):
     return exist, gone
 
 
+NO_HARVEST_YEAR = "Year not recorded"
+
+
+def harvest_year_of(harvest_date):
+    """KW-113: the year of a harvest date (YYYY-MM-DD), or None when there is no date. Always worked out from the date, never typed or guessed."""
+    try:
+        return datetime.date.fromisoformat((harvest_date or "")[:10]).year
+    except ValueError:
+        return None
+
+
+def tote_harvest_years(conn):
+    """{tote id: its harvest year as text}, deleted totes too (from what was kept of them), so a report of an earlier day can still name their year."""
+    dates = {}
+    for r in conn.execute("SELECT snapshot FROM deleted_records WHERE entity_type='tote'"):
+        t = json.loads(r["snapshot"])["tote"]
+        dates[t["id"]] = t.get("checkin_date")
+    dates.update((r["id"], r["checkin_date"]) for r in conn.execute("SELECT id, checkin_date FROM tote_lots"))
+    return {i: str(harvest_year_of(d) or NO_HARVEST_YEAR) for i, d in dates.items()}
+
+
 def tote_public(r):
     return {"id": r["id"], "lot": r["lot_number"], "site": r["site_code"],
-            "species": r["species_code"], "harvestYear": r["harvest_year"],
+            "species": r["species_code"], "harvestYear": harvest_year_of(r["checkin_date"]),
             "harvestDate": r["checkin_date"], "receivedDate": r["received_date"],
             "toteNumber": r["tote_number"],
             "volumeL": r["volume_l"], "ph": r["ph"], "phUpdated": r["ph_updated"],
@@ -15485,6 +15506,8 @@ class Handler(BaseHTTPRequestHandler):
             "total": len(qc_fields),
         }
         d["inputs"] = self._run_inputs_public(conn, r["id"])
+        d["harvestDates"] = {str(t["id"]): t["checkin_date"] for t in conn.execute(        # KW-113: for "2026 James Island" on the feedstock cards; not in the signed log (_RELEASE_HASH_SKIP)
+            "SELECT t.id, t.checkin_date FROM run_inputs ri JOIN tote_lots t ON t.id=ri.tote_lot_id WHERE ri.run_id=?", (r["id"],))}
         d["dilutions"] = self._dilutions_public(conn, r["id"])
         d["dilutionPasses"] = self._dilution_passes_public(conn, r["id"])
         d["samplePoints"] = self._sample_points_public(conn, r["id"])
@@ -15717,7 +15740,7 @@ class Handler(BaseHTTPRequestHandler):
     # Documents are not production-log entries, so they never change the log hash
     # (and never need an amendment).
     _RELEASE_HASH_SKIP = ("edits", "fgLots", "release", "excludeFromStats", "excludeReason",
-                          "progress", "revisions", "revision", "attachments", "amendment", "logNoteImages", "lossReportId", "lossMissing")
+                          "progress", "revisions", "revision", "attachments", "amendment", "logNoteImages", "lossReportId", "lossMissing", "harvestDates")
 
     def _release_snapshot(self, conn, rid):
         r = conn.execute("SELECT * FROM production_runs WHERE id=?", (rid,)).fetchone()
@@ -20333,22 +20356,24 @@ def report_cell(kind, v):
     return sign + s
 
 
-def report_tree(groups):
-    """Nested groups, one column per group. groups: {(outer, ..., inner, status): [count, amount]}. Every outer group gets a heading row with its name in its own column
-    and its subtotals; the inner group and its statuses follow, the inner name written once for all its statuses. Returns (rows [outer, ..., status, count, amount],
-    the level of each row: 0 = outermost heading, the last = a status row)."""
-    rows, levels, path, inner = [], [], (), None
-    for key, g in sorted(groups.items(), key=lambda x: [s.lower() for s in x[0]]):
+def report_tree(groups, heads=None, order=None):
+    """Nested groups, one column per group. groups: {(outer, ..., inner, status): [count, amount]}. The first `heads` groups (default: all but the innermost) get a heading
+    row with the name in its own column and the subtotals; the other groups and the statuses follow, a name written once for all the rows under it. `order` sorts the
+    keys (default: by name). Returns (rows [outer, ..., status, count, amount], the level of each row: 0 = outermost heading, `heads` = a status row)."""
+    rows, levels, path, last = [], [], (), ()
+    order = order or (lambda key: [s.lower() for s in key])
+    for key, g in sorted(groups.items(), key=lambda x: order(x[0])):
         names = key[:-1]
-        for d in range(len(names) - 1):
+        depth = len(names) - 1 if heads is None else heads
+        for d in range(depth):
             if path[:d + 1] != names[:d + 1]:
                 path = names[:d + 1]
                 inside = [v for k, v in groups.items() if k[:d + 1] == path]
                 rows.append([None] * d + [names[d]] + [None] * (len(key) - d - 1) + [sum(v[0] for v in inside), round(sum(v[1] for v in inside), 1)])
                 levels.append(d)
-        rows.append([None] * (len(names) - 1) + [None if names == inner else names[-1], key[-1], g[0], round(g[1], 1)])
-        levels.append(len(names) - 1)
-        inner = names
+        rows.append([None] * depth + [None if names[:d + 1] == last[:d + 1] else names[d] for d in range(depth, len(names))] + [key[-1], g[0], round(g[1], 1)])
+        levels.append(depth)
+        last = names
     return rows, levels
 
 
@@ -20626,16 +20651,18 @@ def ending_balance_report(conn, query):
     total = lambda labels: "Total (filtered)" if labels else "Total"
 
     # 1) feedstock
-    groups, unweighed = {}, 0
+    groups, unweighed, years = {}, 0, tote_harvest_years(conn)
     for r in totes_then:
         if r["status"] not in tote_statuses:
             continue
-        key = (blank(species.get(r["species"], r["species"])), blank(r["location"]), blank(sites.get(r["site"], r["site"])), TOTE_BALANCE_STATUS[r["status"]])
+        year = years.get(r["ref_id"], NO_HARVEST_YEAR)
+        key = (year, blank(species.get(r["species"], r["species"])), "%s %s" % (year, blank(sites.get(r["site"], r["site"]))), blank(r["location"]), TOTE_BALANCE_STATUS[r["status"]])
         g = groups.setdefault(key, [0, 0.0])
         g[0] += 1
         g[1] += r["qty"] or 0
         unweighed += 0 if r["qty"] else 1
-    rows, levels = report_tree(groups)
+    # KW-113: newest harvest year first, totes without a harvest date last; subtotals for the year and the species
+    rows, levels = report_tree(groups, 2, lambda key: [-int(key[0]) if key[0].isdigit() else 0] + [s.lower() for s in key[1:]])
     totes, kg = sum(g[0] for g in groups.values()), round(sum(g[1] for g in groups.values()), 1)
     notes = only(tote_filter) if known else [missing]
     if estimated:
@@ -20646,8 +20673,9 @@ def ending_balance_report(conn, query):
     if unweighed:
         notes.append("%d tote(s) have no weight recorded: they are counted in Totes and add nothing to the weight." % unweighed)
     sections.append({"key": "feedstock", "title": "Feedstock" + estimate, "available": known, "estimated": estimated,
-                     "columns": [col("Species", width=18), col("Location", width=24), col("Site", width=24), col("Status", width=16), col("Totes", "int", 10), col("Weight (kg)", "hundred", 14)],
-                     "rows": rows, "levels": levels, "depth": 2, "total": [total(tote_filter), None, None, None, totes, kg] if known else None, "notes": notes})
+                     "columns": [col("Harvest year", width=15), col("Species", width=17), col("Farm", width=27), col("Location", width=24), col("Status", width=13), col("Totes", "int", 9),
+                                 col("Weight (kg)", "hundred", 13)],
+                     "rows": rows, "levels": levels, "depth": 2, "total": [total(tote_filter), None, None, None, None, totes, kg] if known else None, "notes": notes})
     tiles.append({"label": "Feedstock", "value": report_cell("hundred", kg) + " kg" if known else "Not available",
                   "sub": "%s%s totes%s" % (tile_sub, report_cell("int", totes), ", filtered" if tote_filter else "") if known else ""})
 

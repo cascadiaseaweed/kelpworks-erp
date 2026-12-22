@@ -769,6 +769,22 @@ th.actions-head { cursor: default; }
 @media print { .tablewrap-sbar { display: none; } }
 /* KW-105: every Feedstock Inventory column heading wraps at its spaces (th.sortable is nowrap, so this is the more specific rule); the data cells stay on one line (KW-97) */
 .wrap-wide .tablewrap.sticky-actions thead tr:first-child th { white-space: normal; overflow-wrap: normal; }
+/* KW-113: Feedstock Inventory's search box, the Grouped / Plain list switch and the group headings (harvest year > species > farm) */
+.toolbar input.stab-search { width: 320px; max-width: 100%; }
+.stab-view { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.stab-view button { border-radius: 0; padding: 6px 14px; background: var(--card); color: var(--accent-text); }
+.stab-view button.active { background: var(--teal); color: #fff; }
+.wrap-wide .tablewrap.sticky-actions tbody tr.stab-group { cursor: pointer; }
+.wrap-wide .tablewrap.sticky-actions tbody tr.stab-group, .wrap-wide .tablewrap.sticky-actions tbody tr.stab-group td:last-child { background: var(--bg-fafcfc); }
+.wrap-wide .tablewrap.sticky-actions tbody tr.stab-group.lvl-0, .wrap-wide .tablewrap.sticky-actions tbody tr.stab-group.lvl-0 td:last-child { background: var(--bg-e3efec); }
+.wrap-wide .tablewrap.sticky-actions tbody tr.stab-group.lvl-1, .wrap-wide .tablewrap.sticky-actions tbody tr.stab-group.lvl-1 td:last-child { background: var(--bg-eef3f2); }
+.wrap-wide .tablewrap.sticky-actions tbody tr.stab-group td:last-child { box-shadow: none; }
+.stab-group-btn { position: sticky; left: 8px; display: inline-flex; align-items: baseline; gap: 8px; padding: 0; border: 0; background: none; color: var(--accent-text); font-size: 13.5px; font-weight: 400; }
+.stab-group-btn:hover { background: none; text-decoration: underline; }
+.stab-group.lvl-1 .stab-group-btn { margin-left: 20px; }
+.stab-group.lvl-2 .stab-group-btn { margin-left: 40px; }
+.stab-group-caret { width: 12px; }
+
 /* KW-105: a long note in a Feedstock Stability log row wraps (the window is wider, so the seven columns read without sideways scrolling) */
 td.note-wrap { white-space: normal; min-width: 220px; overflow-wrap: anywhere; }
 
