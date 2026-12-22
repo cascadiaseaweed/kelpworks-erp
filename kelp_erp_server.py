@@ -14187,7 +14187,10 @@ class Handler(BaseHTTPRequestHandler):
                 x = customers.setdefault(c["name"], {"name": c["name"], "contact": c["contact"], "email": c["email"], "phone": c["phone"], "units": 0, "lots": []})
                 x["units"] += c["units"]
                 x["lots"] += c["lots"]
-        return {"lot": self._lot_public(conn, lot), "uses": sorted(uses.values(), key=lambda e: e["date"] or ""), "runs": runs,
+        # KW-112: the stocktake counts that can be taken back, one entry each (`uses` adds up entries with the same reason), and the item's stock that is in no lot
+        counts = [{"useId": u["id"], "reason": u["reason"], "qty": u["qty"], "date": u["created_at"]}
+                  for u in conn.execute("SELECT * FROM lot_uses WHERE lot_id=? AND qty>0 ORDER BY id DESC", (lot["id"],)) if self._is_count_use(u)]
+        return {"lot": self._lot_public(conn, lot), "countUses": counts, "notInALot": self._not_in_a_lot(conn, lot["consumable_id"]), "uses": sorted(uses.values(), key=lambda e: e["date"] or ""), "runs": runs,
                 "customers": sorted(customers.values(), key=lambda c: c["name"]),
                 "log": [{"event": g["event"], "detail": g["detail"], "reason": g["reason"], "by": g["user_name"], "at": g["created_at"]}
                         for g in conn.execute("SELECT * FROM consumable_lot_log WHERE lot_id=? ORDER BY id DESC", (lot["id"],))]}
@@ -14258,6 +14261,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._receipt_public(conn, conn.execute("SELECT * FROM inventory_receipts WHERE id=?", (lot["receipt_id"],)).fetchone())
             if len(seg) == 4 and seg[3] == "correct" and method == "POST":
                 return self._correct_receipt(conn, user, lot)
+            if len(seg) == 4 and seg[3] == "put-back" and method == "POST":
+                return self._put_back_in_lot(conn, user, lot)
             if len(seg) == 3 and method == "PUT":
                 if not can_edit:
                     raise ApiError(403, "Only a Quality Manager or an administrator can change a lot")
@@ -14295,6 +14300,58 @@ class Handler(BaseHTTPRequestHandler):
                              (new["supplier"], new["supplier_lot"], new["expiry_date"], new["po_ref"], new["notes"], new["on_hold"], new["hold_reason"], lot["id"]))
                 return self._lot_public(conn, conn.execute("SELECT * FROM consumable_lots WHERE id=?", (lot["id"],)).fetchone())
         raise ApiError(404, "Unknown lots endpoint")
+
+    @staticmethod
+    def _not_in_a_lot(conn, cid):
+        """An item's stock on hand that no lot holds (never below 0)."""
+        r = conn.execute("SELECT on_hand, (SELECT COALESCE(SUM(qty_remaining),0) FROM consumable_lots WHERE consumable_id=c.id) held FROM consumables c WHERE id=?", (cid,)).fetchone()
+        return round(max(0.0, r["on_hand"] - r["held"]), 6)
+
+    @staticmethod
+    def _is_count_use(u):
+        """A lot use written by Adjust > Count (never one of a production run, CIP, pre-processing or a CSV import: those carry a reference)."""
+        return not u["ref"] and (u["reason"] or "").startswith("Stocktake count: ")
+
+    def _put_back_in_lot(self, conn, user, lot):
+        """KW-112: link stock that is on hand but not in a lot back to the lot a stocktake count took it from ({useId, qty, reason}). The lot's Left goes up and the count's
+        recorded use goes down by the same quantity. No stock moves: on hand, every location, the quantity received and the ledger are unchanged, so this never calls _consume."""
+        if not (user and (user["role"] == "admin" or self._is_quality_manager(user))):
+            raise ApiError(403, "Only a Quality Manager or an administrator can put stock back in a lot")
+        d = self._body_json()
+        reason = (str(d.get("reason") or "")).strip()
+        if not reason:
+            raise ApiError(400, "Enter the reason for putting the stock back in this lot")
+        u = conn.execute("SELECT * FROM lot_uses WHERE id=? AND lot_id=? AND qty>0", (numn(d.get("useId")), lot["id"])).fetchone()
+        if not u:
+            raise ApiError(404, "That count entry is no longer on this lot. Open the trace again.")
+        if not self._is_count_use(u):
+            raise ApiError(400, "Only a stocktake count can be taken back, not a use by a production run, CIP, pre-processing or another adjustment")
+        c = conn.execute("SELECT * FROM consumables WHERE id=?", (lot["consumable_id"],)).fetchone()
+        qty = numn(d.get("qty"))
+        qty = round(qty, 6) if qty is not None else None
+        if qty is None or qty <= 0:
+            raise ApiError(400, "Enter a quantity greater than 0")
+        if c["is_container"] and abs(qty - round(qty)) > 1e-9:
+            raise ApiError(400, "%s is counted in whole units" % c["name"])
+        if qty > u["qty"] + 1e-9:
+            raise ApiError(409, "That count took %g %s from this lot, so no more than that can be put back" % (u["qty"], c["unit"]))
+        loose = self._not_in_a_lot(conn, c["id"])
+        if qty > loose + 1e-9:
+            raise ApiError(409, "Only %g %s of this item is on hand and not in a lot" % (loose, c["unit"]))
+        use_left, left = round(u["qty"] - qty, 6), round(lot["qty_remaining"] + qty, 6)
+        if use_left <= 1e-9:
+            use_left = 0
+            conn.execute("DELETE FROM lot_uses WHERE id=?", (u["id"],))
+        else:
+            conn.execute("UPDATE lot_uses SET qty=? WHERE id=?", (use_left, u["id"]))
+        conn.execute("UPDATE consumable_lots SET qty_remaining=? WHERE id=?", (left, lot["id"]))
+        for label, old, new in (("Quantity used by '%s' recorded %s (%s)" % (u["reason"], u["created_at"], c["unit"]), u["qty"], use_left),
+                                ("Quantity left in the lot (%s)" % c["unit"], lot["qty_remaining"], left),
+                                ("On hand but not in a lot (%s)" % c["unit"], loose, self._not_in_a_lot(conn, c["id"]))):
+            self._lot_log(conn, lot["id"], "put_back", "%s: %g -> %g" % (label, old, new), reason, user)
+            if lot["receipt_id"]:
+                self._receipt_log(conn, lot["receipt_id"], "Lot %s: %s" % (lot["lot_code"], label), "%g" % old, "%g" % new, reason, user)
+        return self._lot_public(conn, conn.execute("SELECT * FROM consumable_lots WHERE id=?", (lot["id"],)).fetchone())
 
     def _correct_receipt(self, conn, user, lot):
         """KW-91: an administrator or Quality Manager corrects what a received lot recorded -- unit cost, line amount, pack and quantity -- with a reason. Every change is logged on the lot (and on its delivery); a quantity
