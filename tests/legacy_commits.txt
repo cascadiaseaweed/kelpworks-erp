@@ -84,3 +84,4 @@ c360896  2026-12-10  Finished-good labels and Sample Point containers leave inve
 5f8f57f  2026-12-13  Receive window serves the operator: shipped vs accepted with refusals recorded, arrival-problem pictures, PO / reference, Manufacturer lot (KW-109) (PR 156) merged to main and live
 a4f2080  2026-12-14  Inventory item windows in headed sections by kind of item; manufacturer product code off the screen; plain IBC flag wording (KW-110) (PR 158) merged to main and live
 916e2e0  2026-12-16  Reports tab with the Ending Balance Report: balance history, estimates for earlier dates, Status filters, one Export button (KW-111) (PR 161) merged to main and live
+dce887e  2026-12-22  Correct a shipment after it was created: units, lots and ship date; finished goods in the Ending Balance Report count from the ship date (KW-114) (PR 164) merged to main and live
