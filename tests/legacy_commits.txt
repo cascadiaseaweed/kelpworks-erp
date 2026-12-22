@@ -86,3 +86,4 @@ a4f2080  2026-12-14  Inventory item windows in headed sections by kind of item; 
 916e2e0  2026-12-16  Reports tab with the Ending Balance Report: balance history, estimates for earlier dates, Status filters, one Export button (KW-111) (PR 161) merged to main and live
 0d6f22c  2026-12-16  One-time correction of lot PKG-005-20260410-01, with every change recorded (PR 163) merged to main and live
 dce887e  2026-12-22  Correct a shipment after it was created: units, lots and ship date; finished goods in the Ending Balance Report count from the ship date (KW-114) (PR 164) merged to main and live
+451f230  2026-12-22  Put stock back in a lot after a mistaken stocktake count; Inventory Items refreshes after a lot correction (KW-112) (PR 168) merged to main and live
