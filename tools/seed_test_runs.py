@@ -5,7 +5,7 @@ Standard library only. Everything goes through the same HTTP API the browser use
 lab results, release), so every rule, log line and stock movement is exactly what a person would cause. The tool REFUSES a server whose
 GET /api/env does not say "staging" or "development": it can never write to live.
 
-    py tools/seed_test_runs.py --target https://kelpworks-staging.onrender.com --email you@... --drafts 2 --finalized 2 --reviewed 1 --released 3
+    py tools/seed_test_runs.py --target https://kelpworks-erp-staging.onrender.com --email you@... --drafts 2 --finalized 2 --reviewed 1 --released 3
     py tools/seed_test_runs.py --target http://localhost:8002 --email admin@kelp.local --released 5 --dry-run
 
 What each kind of run is:
@@ -25,6 +25,7 @@ import argparse
 import base64
 import datetime
 import getpass
+import http.client
 import json
 import math
 import os
@@ -272,7 +273,7 @@ def release_results(api, run_id, specs):
 # --------------------------------------------------------------------------- #
 def parse(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--target", required=True, help="the server's address, e.g. https://kelpworks-staging.onrender.com")
+    ap.add_argument("--target", required=True, help="the server's address, e.g. https://kelpworks-erp-staging.onrender.com")
     ap.add_argument("--email", required=True, help="the account that creates the runs")
     ap.add_argument("--reviewer-email", help="a Production Manager to review (default --email)")
     ap.add_argument("--releaser-email", help="a Quality Manager to release (default --email)")
@@ -297,15 +298,46 @@ def password_for(email, first):
     return getpass.getpass("Password for %s: " % email)
 
 
+def sign_in(api, email, password, out):
+    try:
+        api.login(email, password)
+        return True
+    except ApiFailure as e:
+        out("ERROR: could not sign in as %s: %s" % (email, e.message))
+        out("       Use the password of the server you are filling (on staging, the staging password). Nothing was created.")
+        return False
+
+
+def server_env(api):
+    """(environment name, None), or (None, a plain explanation) when the address does not answer as a KelpWorks server."""
+    try:
+        return api.get("/api/env")["env"], None
+    except ApiFailure as e:
+        if e.status == 0:
+            return None, e.message
+        if e.status == 404:
+            return None, "there is no KelpWorks server at this address (404 Not Found)"
+        return None, "the server answered with an error (%s). If it is restarting, wait a minute and try again" % e.status
+    except OSError as e:                                  # a timeout or a dropped connection while reading
+        return None, "cannot reach the server: %s" % e
+    except (ValueError, KeyError, TypeError, http.client.HTTPException):   # not a web address, or a page that is not KelpWorks
+        return None, "this does not look like a KelpWorks server (the address must start with https:// or http://)"
+
+
 def main(argv=None, out=print, ask=input):
     a = parse(argv if argv is not None else sys.argv[1:])
     api = Api(a.target)
-    env = api.get("/api/env").get("env")
+    env, problem = server_env(api)
+    if problem:
+        out("ERROR: %s: %s." % (a.target, problem))
+        out("       Check --target: copy the address from the browser while staging is open, without anything after .com. Nothing was created.")
+        return 2
     if env not in ALLOWED_ENVS:
         out("REFUSED: %s says it is '%s'. This tool only writes to a staging or development server." % (a.target, env))
         return 2
     pw = password_for(a.email, True)
-    api.login(a.email, pw)
+    if not sign_in(api, a.email, pw, out):
+        return 2
     ref = api.get("/api/refdata")
     specs_payload = api.get("/api/coa-specs")
     specs = specs_payload.get("specs", [])
@@ -318,7 +350,8 @@ def main(argv=None, out=print, ask=input):
     for role, email in (("review", a.reviewer_email or a.email), ("release", a.releaser_email or a.email)):
         if email not in accounts:
             other, p = Api(a.target), password_for(email, False)
-            other.login(email, p)
+            if not sign_in(other, email, p, out):
+                return 2
             accounts[email] = (other, p)
         signers[role] = accounts[email]
 

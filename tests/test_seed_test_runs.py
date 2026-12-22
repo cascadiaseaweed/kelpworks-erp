@@ -37,6 +37,28 @@ def test_refuses_a_live_server(server, monkeypatch):
     assert sql(server, "SELECT COUNT(*) FROM production_runs")[0][0] == before
 
 
+@pytest.mark.parametrize("path", ["/no-such-place", "/index.html?x="], ids=["not-found", "a-web-page"])
+def test_a_wrong_address_gets_a_plain_message(staging, path):
+    lines = []
+    code = S.main(["--target", staging.url + path, "--email", "x@example.com", "--drafts", "1"], out=lines.append)
+    text = "\n".join(lines)
+    assert code == 2 and text.startswith("ERROR: ") and "Check --target" in text and "Nothing was created" in text
+
+
+@pytest.mark.parametrize("target", ["http://127.0.0.1:1", "kelpworks.example", "http://localhost:abc"], ids=["nothing-listening", "no-scheme", "bad-port"])
+def test_an_unreachable_address_gets_a_plain_message(target):
+    lines = []
+    assert S.main(["--target", target, "--email", "x@example.com", "--drafts", "1"], out=lines.append) == 2
+    assert lines[0].startswith("ERROR: ") and "Check --target" in lines[1]
+
+
+def test_a_wrong_password_gets_a_plain_message(staging, monkeypatch):
+    who = _signer(staging, monkeypatch)
+    monkeypatch.setenv("KELP_SEED_PASSWORD", "not-the-password")
+    code, text = _run(staging, who, "--drafts", "1")
+    assert code == 2 and "could not sign in" in text and "Nothing was created" in text
+
+
 def test_dry_run_creates_nothing(staging, monkeypatch):
     who = _signer(staging, monkeypatch)
     before = sql(staging, "SELECT COUNT(*) FROM production_runs")[0][0]

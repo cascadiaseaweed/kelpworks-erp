@@ -69,7 +69,7 @@ What staging cannot tell you: how real users will behave with a change, or anyth
 Live has few runs (it was cleared for the clean start), so a copy of it may not hold the runs a change request needs: drafts part-way through the log, runs waiting for review, runs waiting for Quality, released runs with stock on hand. `tools/seed_test_runs.py` makes them through the same API the browser uses, so every rule, log line and stock movement is real. Step-by-step work instruction and every argument: [`docs/seed-test-runs.md`](seed-test-runs.md).
 
 ```
-py tools/seed_test_runs.py --target https://<staging address> --email <your email> --drafts 2 --finalized 2 --reviewed 2 --released 3
+py tools/seed_test_runs.py --target https://kelpworks-erp-staging.onrender.com --email <your email> --drafts 2 --finalized 2 --reviewed 2 --released 3
 ```
 
 - It **refuses any server that is not staging or development** (it reads `/api/env`), so it can never write to live. `--dry-run` shows the plan and creates nothing; otherwise you type `SEED` to go on.

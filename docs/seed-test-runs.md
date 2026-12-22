@@ -29,7 +29,7 @@ finalizes, reviews and releases, so every rule, log line, signature and stock mo
 2. Do a dry run first. It checks the server and prints the plan, and creates nothing:
 
    ```powershell
-   py tools/seed_test_runs.py --target https://<staging address> --email <your email> --drafts 2 --finalized 2 --reviewed 2 --released 3 --dry-run
+   py tools/seed_test_runs.py --target https://kelpworks-erp-staging.onrender.com --email <your email> --drafts 2 --finalized 2 --reviewed 2 --released 3 --dry-run
    ```
 
 3. Read the output. It must say the server is **staging** (or development) and list the runs it would make. If it says **REFUSED**, stop: the
@@ -44,7 +44,7 @@ If any run failed, the tool prints the server's message for it and exits with co
 
 | Argument | Required? | What it means | Default |
 |---|---|---|---|
-| `--target URL` | Yes | Address of the server to fill, e.g. `https://<staging address>` or `http://localhost:8002`. | none |
+| `--target URL` | Yes | Address of the server to fill, e.g. `https://kelpworks-erp-staging.onrender.com` or `http://localhost:8002`. | none |
 | `--email EMAIL` | Yes | The account that signs in and creates the runs. It also signs the review and the release unless the next two arguments are given. | none |
 | `--reviewer-email EMAIL` | No | Another account that signs the production-log review. It must be a **Production Manager**. Its password is asked once. | `--email` |
 | `--releaser-email EMAIL` | No | Another account that signs the Quality release. It must be a **Quality Manager**. Its password is asked once. | `--email` |
@@ -61,7 +61,8 @@ If any run failed, the tool prints the server's message for it and exits with co
 **Password:** typed at the prompt and never stored or shown. For scripted use, the password for `--email` can be set in the environment variable
 `KELP_SEED_PASSWORD` first (`$env:KELP_SEED_PASSWORD = '...'`). Reviewer and releaser passwords are always typed.
 
-**Exit codes:** 0 = done (or dry run), 2 = refused (not a staging or development server) or a bad argument, 3 = at least one run failed.
+**Exit codes:** 0 = done (or dry run), 1 = stopped at the `SEED` question, 2 = refused (not a staging or development server), a wrong address or
+password, or a bad argument, 3 = at least one run failed.
 
 ## Good to know
 
