@@ -1845,7 +1845,7 @@ function sopDownloadUrl(sid, dl) {
 // up to date as the page changes); clicking it lists the SOPs linked there, each opening its current file. The keys are SOP_SPOTS on the server; a test keeps both lists in step.
 const SOP_WINDOW_SPOTS = [['Log CIP', 'cip.event_window'], ['Edit CIP —', 'cip.event_window'], ['Sample —', 'samples.sample_window'],
   ['Preview requisition —', 'samples.requisition_window'], ['Requisition REQ-', 'samples.requisition_window'], ['Requisitions created', 'samples.requisition_window'],
-  ['New shipment', 'shipping.shipment_window'], ['Edit shipment —', 'shipping.shipment_window']];
+  ['New shipment', 'shipping.shipment_window'], ['Edit shipment —', 'shipping.shipment_window'], ['Correct shipment —', 'shipping.shipment_window']];
 const SAMPLE_VIEW_SPOTS = { catalogue: 'samples.catalogue', retention: 'samples.retention', cart: 'samples.cart', requisitions: 'samples.requisitions' };
 const sopLabel = s => (s.docNumber ? s.docNumber + ' ' : '') + s.name + (s.revision ? ' (rev ' + s.revision + ')' : '');
 const sopsAt = spot => ((State.ref && State.ref.sopLinks && State.ref.sopLinks[spot]) || []).map(id => (State.ref.sops || []).find(s => s.id === id)).filter(Boolean);
@@ -5497,7 +5497,7 @@ const RELEASE_EVENTS = {
   amendment_cancelled: 'Amendment cancelled', fg_lot_sku_assigned: 'SKU assigned to finished goods', integrity_repair: 'Integrity repair applied',
   rebaseline: 'Log hash re-baselined (snapshot format change)', historical_entry: 'Entered retrospectively (historical run)',
   lab_results_added: 'Lab results entered', lab_result_voided: 'Lab result VOIDED',
-  fg_lot_edited: 'Finished-goods lot edited', lab_result_hold: 'Lots put on HOLD (lab result changed after release)',
+  fg_lot_edited: 'Finished-goods lot edited', shipment_corrected: 'Shipment corrected (units or ship date)', lab_result_hold: 'Lots put on HOLD (lab result changed after release)',
   release_for_shipment: 'CONDITIONAL RELEASE for a shipment (heavy metals pending)',
   loss_opened: 'LOSS REPORT opened', loss_confirmed: 'LOSS confirmed by Production', loss_closed: 'LOSS closed by Quality',
 };
@@ -6617,30 +6617,37 @@ async function pageShipping(v) {
     host.innerHTML = '';
     if (!r.shipments.length) { host.append(el('div', { class: 'empty card' }, 'No shipments yet. Click “New shipment” to ship finished goods to a customer.')); return; }
     host.append(table(
-      ['Shipment', 'Date', 'Customer', 'Lines', 'Litres', 'Carrier', 'Tracking', 'Status', ''],
+      ['Shipment', 'Ship date', 'Customer', 'Lines', 'Units', 'Litres', 'Carrier', 'Tracking', 'Status', ''],
       r.shipments.map(s => [
-        mono(s.shipmentNo), s.shipDate, s.customer || '—', fmt(s.lineCount), num(fmt(s.litres, 0)),
+        el('span', {}, mono(s.shipmentNo), s.revision ? el('div', { class: 'muted', style: 'font-size:11px', title: 'See Trace for what was changed' }, s.revision > 1 ? 'corrected ' + s.revision + ' times' : 'corrected') : null),
+        s.shipDate, s.customer || '—', fmt(s.lineCount), num(fmt(s.units)), num(fmt(s.litres, 0)),
         s.carrier || '—', s.trackingNo || '—', badge(shipBadge(s.status), s.status),
         rowActions([
           ['Packing slip', () => openShipment(s.id, 'slip')],
           ['Trace', () => openShipment(s.id, 'trace')],
-          ['Edit', () => openShipment(s.id, 'edit')]
+          ['Edit', () => openShipment(s.id, 'edit')],
+          s.status !== 'cancelled' ? ['Correct', () => openShipment(s.id, 'correct')] : null
         ])
-      ]), [false, false, false, true, true, false, false, false, false]));
+      ]), [false, false, false, true, true, true, false, false, false, false]));
   }
   reload();
 }
 function shipBadge(st) { return st === 'cancelled' ? 'low' : st === 'delivered' ? 'on_hand' : 'hold'; }
 
+// opts.shipment = correct that shipment (its units or ship date are not what left the building): the same form, with its lines at the top and the lots that can be added below.
 async function newShipment(opts = {}) {
-  if (!State.ref.customers.length) { toast('Add a customer first.', true); return manageCustomers(); }
+  const fix = (opts && opts.shipment) || null;
+  if (!fix && !State.ref.customers.length) { toast('Add a customer first.', true); return manageCustomers(); }
   const onlyRun = opts && opts.runId ? opts.runId : null;
-  const fg = (await api('GET', '/fg?status=on_hand')).fg.filter(f => f.qty > 0);
-  let qa = await api('GET', '/shipments/awaiting-qa');                       // KW-100: Pending Release lots of any run, with whether they can go to the chosen customer
+  const fg = (await api('GET', '/fg?status=on_hand')).fg.filter(f => f.qty > 0 && !(fix && fix.lines.some(l => l.fgLotId === f.id)));
+  let qa = await api('GET', '/shipments/awaiting-qa' + (fix ? '?customerId=' + fix.customerId : ''));                     // KW-100: Pending Release lots of any run, with whether they can go to the chosen customer
   const showQa = () => qa.enabled && qa.lots.some(l => !onlyRun || l.runId === onlyRun);
-  if (!fg.length && !showQa()) { return toast('No finished goods to ship.', true); }
+  if (!fix && !fg.length && !showQa()) { return toast('No finished goods to ship.', true); }
   const destNote = el('div', { class: 'help' });
-  const custSel = selectFrom('', State.ref.customers.map(c => [c.id, c.name]), () => customerChanged(), 'sh_c');
+  const custSel = selectFrom('', fix ? [[fix.customerId, fix.customer || '—']] : State.ref.customers.map(c => [c.id, c.name]), () => customerChanged(), 'sh_c');
+  if (fix) custSel.disabled = true;
+  const fixInputs = {}, fixHost = el('div', {});
+  const fixWhy = el('textarea', { id: 'sh_fix_reason', rows: '2', placeholder: 'e.g. 18 IBCs left the building, the shipment was entered with 17' });
   const qtyInputs = {}, qaQty = {}, skuInputs = {}, qaSku = {};
   const lineHost = el('div', { class: 'tote-pick' });
   const qaHost = el('div', {});
@@ -6648,9 +6655,22 @@ async function newShipment(opts = {}) {
   const qaLots = () => qa.lots.filter(l => !onlyRun || l.runId === onlyRun);
   function recompute() {
     let units = 0, litres = 0, lines = 0;
+    for (const l of fix ? fix.lines : []) { const q = +fixInputs[l.id].value || 0; if (q > 0) { lines++; units += q; litres += q * (l.litresEach || 0); } }
     for (const f of fg) { const q = +qtyInputs[f.id].value || 0; if (q > 0) { lines++; units += q; litres += q * f.litresEach; } }
     for (const l of qaLots()) { const q = qaQty[l.id] ? (+qaQty[l.id].value || 0) : 0; if (q > 0) { lines++; units += q; litres += q * (l.litresEach || 0); } }
-    summary.innerHTML = ''; summary.append(sl('Lines', lines), sl('Units', fmt(units)), sl('Litres', fmt(litres, 0) + ' L'));
+    summary.innerHTML = ''; summary.append(sl('Lines', lines), sl('Units', (fix && units !== fix.units ? fmt(fix.units) + ' → ' : '') + fmt(units)), sl('Litres', fmt(litres, 0) + ' L'));
+  }
+  if (fix) {
+    const rows = el('tbody', {});
+    for (const l of fix.lines) {
+      const inp = fixInputs[l.id] = el('input', { type: 'number', min: '0', max: l.qty + l.onHand, step: '1', value: l.qty, style: 'width:80px', 'aria-label': 'Units of ' + l.lot + ' that left', oninput: recompute });
+      rows.append(el('tr', {}, el('td', { class: 'mono' }, l.lot), el('td', {}, skuName(l.sku)), el('td', {}, l.packageSize), el('td', { class: 'num' }, fmt(l.onHand)),
+        el('td', { class: 'num' }, fmt(l.qty)), el('td', { class: 'num' }, inp)));
+    }
+    fixHost.append(el('h3', { style: 'margin:14px 0 6px;font-size:14px' }, 'On this shipment'),
+      el('div', { class: 'help' }, 'Enter the units that really left. More units come off finished-goods stock, fewer go back to it; 0 takes the lot off the shipment.'),
+      el('div', { class: 'tote-pick' }, el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, 'FG lot'), el('th', {}, 'Product'), el('th', {}, 'Pack'),
+        el('th', { class: 'num' }, 'Still on hand'), el('th', { class: 'num' }, 'Recorded'), el('th', { class: 'num' }, 'Really left'))), rows)));
   }
   const tbl = el('table', {}, el('thead', {}, el('tr', {},
     el('th', {}, 'FG lot'), el('th', {}, 'Product'), el('th', {}, 'Pack'), el('th', {}, 'Location'),
@@ -6676,7 +6696,7 @@ async function newShipment(opts = {}) {
       el('td', {}, f.packageSize), el('td', {}, f.location || '—'),
       el('td', { class: 'num' }, fmt(f.qty)), el('td', { class: 'num' }, inp)));
   }
-  tbl.append(tb); lineHost.append(fg.length ? tbl : el('div', { class: 'help' }, 'No released finished goods are on hand.'));
+  tbl.append(tb); lineHost.append(fg.length ? tbl : el('div', { class: 'help' }, fix ? 'No other released finished goods are on hand.' : 'No released finished goods are on hand.'));
 
   // Pending Release lots of any run, grouped by run, each with whether it can go to this customer and why not
   function drawQa() {
@@ -6737,21 +6757,31 @@ async function newShipment(opts = {}) {
   }
   const body = el('div', {},
     el('div', { class: 'form-row' }, field('Customer', custSel),
-      field('Ship date', el('input', { type: 'date', id: 'sh_date', value: todayStr() }))),
-    destNote,
-    el('div', { class: 'form-row' }, field('Carrier', el('input', { id: 'sh_carrier', placeholder: 'e.g. truck / courier' })),
+      field(fix ? 'Ship date (the day it left, as on the invoice)' : 'Ship date', el('input', { type: 'date', id: 'sh_date', value: fix ? fix.shipDate : todayStr() }))),
+    destNote, fixHost,
+    fix ? null : el('div', { class: 'form-row' }, field('Carrier', el('input', { id: 'sh_carrier', placeholder: 'e.g. truck / courier' })),
       field('Tracking #', el('input', { id: 'sh_track' }))),
-    field('Customer PO / reference', el('input', { id: 'sh_ref' })),
-    el('h3', { style: 'margin:14px 0 6px;font-size:14px' }, 'Finished goods to ship'), lineHost, qaHost, summary, signBox,
-    field('Notes', el('textarea', { id: 'sh_notes', rows: '2' })));
+    fix ? null : field('Customer PO / reference', el('input', { id: 'sh_ref' })),
+    el('h3', { style: 'margin:14px 0 6px;font-size:14px' }, fix ? 'Add another lot from stock' : 'Finished goods to ship'), lineHost, qaHost, summary, signBox,
+    fix ? field(reqLabel('Reason for the correction'), fixWhy) : field('Notes', el('textarea', { id: 'sh_notes', rows: '2' })));
   drawQa(); recompute(); showDest();
-  modal('New shipment', body, async () => {
+  modal(fix ? 'Correct shipment — ' + fix.shipmentNo : 'New shipment', body, async () => {
     const lines = fg.map(f => ({ fgLotId: f.id, qty: +qtyInputs[f.id].value || 0, skuCode: skuInputs[f.id] ? skuInputs[f.id].value : undefined })).filter(l => l.qty > 0);
     const qaLines = qaLots().map(l => ({ fgLotId: l.id, qty: qaQty[l.id] ? (+qaQty[l.id].value || 0) : 0, skuCode: qaSku[l.id] ? qaSku[l.id].value : undefined })).filter(l => l.qty > 0);
-    if (!lines.length && !qaLines.length) throw new Error('Enter a ship quantity for at least one lot.');
+    if (!fix && !lines.length && !qaLines.length) throw new Error('Enter a ship quantity for at least one lot.');
     const unassigned = lines.concat(qaLines).find(l => l.skuCode === '');
     if (unassigned) throw new Error('Choose the SKU that ' + fg.concat(qa.lots).find(f => f.id === unassigned.fgLotId).lot + ' ships as.');
     if (qaLines.length && !reason.value.trim()) throw new Error('Enter the reason for releasing these units before the heavy-metals results.');
+    if (fix) {
+      if (fix.lines.some(l => fixInputs[l.id].value.trim() === '')) throw new Error('Enter the units that left for every lot (0 takes a lot off the shipment).');
+      if (fixWhy.value.trim().length < 3) throw new Error('Enter the reason for the correction.');
+      const x = await api('POST', '/shipments/' + fix.id + '/correct', {
+        reason: fixWhy.value.trim(), shipDate: body.querySelector('#sh_date').value, revision: fix.revision, password: pw.value || undefined, releaseComment: qaLines.length ? reason.value : undefined,
+        lines: fix.lines.map(l => ({ lineId: l.id, qty: +fixInputs[l.id].value })), add: lines.concat(qaLines)
+      });
+      toast('Shipment ' + x.shipment.shipmentNo + ' corrected: ' + fmt(x.shipment.units) + ' units. Print the packing slip again if it was sent.'); render();
+      return;
+    }
     const r = await api('POST', '/shipments', {
       password: pw.value || undefined, comment: qaLines.length ? reason.value : undefined,
       customerId: +custSel.value, shipDate: body.querySelector('#sh_date').value,
@@ -6759,13 +6789,14 @@ async function newShipment(opts = {}) {
       reference: body.querySelector('#sh_ref').value || null, notes: body.querySelector('#sh_notes').value || null, lines: lines.concat(qaLines)
     });
     toast('Shipment ' + r.shipment.shipmentNo + ' created'); render();
-  }, 'Create shipment');
+  }, fix ? 'Save correction' : 'Create shipment', { xwide: true });
 }
 
 async function openShipment(id, mode) {
   const s = (await api('GET', '/shipments/' + id)).shipment;
   if (mode === 'slip') return printPackingSlip(s);
   if (mode === 'edit') return editShipment(s);
+  if (mode === 'correct') return newShipment({ shipment: s });
   // trace view
   const body = el('div', {},
     el('div', { class: 'summary-line' }, sl('Shipment', s.shipmentNo), sl('Customer', s.customer || '—'),
@@ -6781,6 +6812,8 @@ async function openShipment(id, mode) {
       el('div', { class: 'muted', style: 'font-size:12px;margin-top:4px' },
         'Source totes/IBCs: ', ln.inputTotes.length ? el('span', { class: 'mono' }, ln.inputTotes.join(', ')) : '—')));
   }
+  if (s.log.length) body.append(el('h3', { style: 'margin:14px 0 6px;font-size:14px' }, 'Changes since it was created'), wrapTextTable(table(['When', 'By', 'Change', 'Reason'],
+    s.log.map(x => [new Date(x.at).toLocaleString(), x.by || '—', x.changes.map(c => c.what + ': ' + c.from + ' → ' + c.to).join('; '), x.reason || '—']), [false, false, false, false]), -1, -1, [0]));
   modal('Traceability — ' + s.shipmentNo, body, async () => {}, 'Done');
 }
 
@@ -6795,7 +6828,7 @@ function editShipment(s) {
       field('Tracking #', el('input', { id: 'se_track', value: s.trackingNo || '' })),
       field('Customer PO / reference', el('input', { id: 'se_ref', value: s.reference || '' }))),
     field('Notes', el('textarea', { id: 'se_notes', rows: '2' }, s.notes || '')),
-    el('div', { class: 'help' }, 'Cancelling a shipment returns its units to finished-goods stock.'));
+    el('div', { class: 'help' }, 'Cancelling a shipment returns its units to finished-goods stock. To change its units, lots or ship date, use Correct on the shipment list.'));
   body.querySelector('#se_status').value = s.status;
   modal('Edit shipment — ' + s.shipmentNo, body, async () => {
     await api('PUT', '/shipments/' + s.id, {
@@ -6811,6 +6844,7 @@ function printPackingSlip(s) {
   const w = window.open('', '_blank');
   if (!w) return toast('Allow pop-ups to print the packing slip.', true);
   const cust = State.ref.customers.find(c => c.id === s.customerId) || {};
+  const corrected = s.log.filter(x => x.event === 'corrected').pop();
   const rows = s.lines.map(ln => `<tr><td class="mono">${escHtml(ln.lot)}</td><td>${escHtml(skuName(ln.sku))}</td><td>${escHtml(ln.packageSize)}</td>
     <td style="text-align:right">${escHtml(fmt(ln.qty))}</td><td style="text-align:right">${escHtml(fmt(ln.litres, 0))} L</td>
     <td class="mono" style="font-size:10px">${escHtml(ln.processingLot || '—')}</td></tr>`).join('');
@@ -6830,7 +6864,7 @@ function printPackingSlip(s) {
   w.document.write(`<!doctype html><html><head><title>Packing Slip ${escHtml(s.shipmentNo)}</title><style>${css}
     .hd .co{display:flex;align-items:center;gap:10px;} .hd img{height:46px;width:auto;}</style></head><body>
     <div class="hd"><div><div class="co"><img src="${logo}" alt="">CASCADIA SEAWEED</div><div class="sub">Kelp Processing &middot; Liquid Kelp Extract</div></div>
-      <div style="text-align:right"><h1 style="margin:0">PACKING SLIP</h1><div class="mono">${escHtml(s.shipmentNo)}</div></div></div>
+      <div style="text-align:right"><h1 style="margin:0">PACKING SLIP</h1><div class="mono">${escHtml(s.shipmentNo)}</div>${corrected ? '<div class="sub">Corrected ' + escHtml(localDateStr(new Date(corrected.at))) + ' (revision ' + escHtml(s.revision) + '), replaces earlier copies</div>' : ''}</div></div>
     <div class="meta">
       <div><b>Ship to</b>${escHtml(cust.name || '—')}${addr ? '<br>' + addr : ''}${cust.contact ? '<br>Attn: ' + escHtml(cust.contact) : ''}</div>
       <div><b>Ship date</b>${escHtml(s.shipDate)}<br><b style="margin-top:8px">Status</b>${escHtml(s.status)}</div>
@@ -8410,7 +8444,7 @@ const CALCULATIONS = [
   {
     title: 'Ending Balance Report: balances and total value',
     formula: 'Packaging and reagents: on hand at the end of the day = on hand now − Σ stock ledger lines entered after that day;  Total value = on hand × unit cost (120 × $45.00 = $5,400.00);  section total = Σ total values.  Feedstock weight = Σ average tote weights (In stock, WIP, Hold);  finished-goods litres = Σ units × litres per unit (Pending release, On hand, Hold).  Shown: kilograms, litres and total values rounded DOWN to the nearest 100 after adding up (19,083 L → 19,000), an amount under 100 as <100.',
-    description: 'The inventory held at the end of a chosen day (midnight Pacific). A change counts from the day it was entered. Totes, finished goods and unit costs come from a history KelpWorks keeps of every change, and it started on the day this report was released. For an earlier day feedstock and finished goods are a marked ESTIMATE: the first recorded picture, worked back with the received (or harvest), run, pre-processing, shipment and disposal dates, the unit changes, the release audit trail and the move and status logs (tote weights as on file when the history started). Packaging and reagents on such days use the unit cost on file when it started. An item with no unit cost is left out of the value, never counted as $0.',
+    description: 'The inventory held at the end of a chosen day (midnight Pacific). A change counts from the day it was entered, except shipments: finished goods leave on the shipment’s ship date, even when the shipment or a correction of it was entered later. Totes, finished goods and unit costs come from a history KelpWorks keeps of every change, and it started on the day this report was released. For an earlier day feedstock and finished goods are a marked ESTIMATE: the first recorded picture, worked back with the received (or harvest), run, pre-processing, shipment and disposal dates, the unit changes, the release audit trail and the move and status logs (tote weights as on file when the history started). Packaging and reagents on such days use the unit cost on file when it started. An item with no unit cost is left out of the value, never counted as $0.',
     location: 'Reports → Ending Balance Report, and its Print, PDF, Excel and CSV',
     settings: [],
   },

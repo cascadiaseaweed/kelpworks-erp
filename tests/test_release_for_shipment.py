@@ -604,3 +604,26 @@ def test_a_sku_chosen_in_a_shipment_is_numbered_and_merged_the_same_way(srv, peo
     assert rows[lot["number"] + "-1"]["sku"] == "KELPIVEX" and rows[lot["number"] + "-1"]["unitsSold"] == 3
     assert rows[lot["number"] + "-2"]["sku"] == "FIELDKELP" and rows[lot["number"] + "-2"]["unitsSold"] == 1
     assert rows[lot["number"]]["qty"] == 2 and rows[lot["number"]]["sku"] == "SACC-LKE" and rows[lot["number"]]["status"] == "pending_release"
+
+
+# ---- a shipment corrected afterwards (tests/test_shipment_correction.py) follows the same rules ----
+def test_units_added_by_a_correction_need_the_same_quality_release_and_return_to_the_lot_they_came_from(srv, people):
+    enable(srv)
+    rid = pending_run(srv, people, packs=5)
+    lot = lots_of(srv, rid)[0]
+    cid = customer(people, "Washington")
+    s = ship(people, cid, [(lot, 2)]).json["shipment"]
+    add = {"reason": "3 left, 2 entered", "add": [{"fgLotId": lot["id"], "qty": 1}]}
+    url = "/api/shipments/%d/correct" % s["id"]
+    assert people["pm"].post(url, dict(add, password=people["pm_pw"], releaseComment="US order")).status == 403
+    assert people["qm"].post(url, dict(add, password=people["qm_pw"])).status == 400                       # no reason for the release
+    assert people["qm"].post(url, dict(add, password="wrong", releaseComment="US order")).status in (400, 401, 403)
+    r = people["qm"].post(url, dict(add, password=people["qm_pw"], releaseComment="US order"))
+    assert r.ok, r.text
+    out = r.json["shipment"]
+    assert [(x["qty"], x["beforeMetals"]) for x in out["lines"]] == [(3, True)] and lot_row(srv, lot["id"])["qty"] == 2
+    signed = sorted((e["detail"]["lots"][0]["qty"] for e in events(people, rid)))
+    assert signed == [1, 2]                                                                              # each signature names only the units it released
+    r = people["pm"].post(url, {"reason": "only 1 left", "lines": [{"lineId": out["lines"][0]["id"], "qty": 1}]})
+    assert r.ok, r.text
+    assert lot_row(srv, lot["id"]) == {"qty": 4, "status": "pending_release", "sku": "KELPIVEX"}

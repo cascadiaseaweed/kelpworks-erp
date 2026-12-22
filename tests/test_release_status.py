@@ -325,3 +325,13 @@ def test_the_screens_draw_the_status_the_checklist_and_the_hold_reason():
     css = flat("styles.css")
     for needle in (".stage-step.fail", ".release-status", ".hold-why", ".chk-dot.ok", ".chk-dot.fail"):
         assert needle in css, needle
+
+
+def test_units_returned_from_a_shipment_of_a_run_that_no_longer_passes_go_on_hold(srv, people):
+    rid, lots = released(srv, people)
+    cust = next(c["id"] for c in people["admin"].post("/api/customers", {"name": "Returns buyer"}).json["customers"] if c["name"] == "Returns buyer")
+    s = people["admin"].post("/api/shipments", {"customerId": cust, "lines": [{"fgLotId": lots[0]["id"], "qty": lots[0]["qty"]}]})
+    assert s.ok, s.text
+    void_salmonella(people, rid)
+    assert people["admin"].put("/api/shipments/%d" % s.json["shipment"]["id"], {"status": "cancelled"}).ok
+    assert sql(srv, "SELECT status FROM fg_lots WHERE id=?", (lots[0]["id"],))[0][0] == "hold"
