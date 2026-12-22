@@ -141,10 +141,14 @@ def test_the_site_is_shown_with_its_year_everywhere_a_tote_is_listed_but_not_on_
 
 def test_feedstock_inventory_is_grouped_searchable_and_can_be_a_plain_list():
     assert "[harvestYear(t), speciesName(t.species), yearSite(t)][level]" in JS and "level === 0 ? newestYearFirst" in JS
-    assert "const open = (g.level < 2 || !!narrowedBy) !== !!toggled[g.path];" in JS          # farms start closed, a search or filter opens what it leaves
-    assert "if (grouped) stabGroups(rows).forEach(addGroup); else rows.forEach(addTote);" in JS
+    assert "const usualOpen = !!narrowedBy, open = usualOpen !== !!toggled[g.path];" in JS          # farms start closed, a search or filter opens what it leaves
+    assert "sp.kids.forEach(g => host.append(farmCard(g)));" in JS and "const wrap = toteTable(rows, true, keepScroll);" in JS
+    assert "filter(([k, f]) => k !== 'status' && f && f.length)" in JS                          # the Status filter never opens a card
+    assert "some(c => c.open) ? 'Collapse all' : 'Expand all'" in JS and "year.kids.length > 1" not in JS         # every year names its species
+    assert "const toteSelectable = t => t.status === 'in_stock' || t.status === 'hold';" in JS                # one rule for every box: a tote, a card, select all
+    assert "if (item.status === 'wip') return el('input', { type: 'checkbox', class: 'rowcheck', disabled: 'disabled'" in JS
     assert "[t.lot, yearSite(t), speciesName(t.species), t.location || ''].join(' ')" in JS and ".every(w => text.includes(w))" in JS
     # one rule for the kilograms above the table and on the headings, so the groups add up to the total
     assert "fmt(kgInStock(rows), 0)" in JS and "fmt(kgInStock(g.totes), 0)" in JS
     # kept through a save with the rest of the view, and a column choice saved before this column existed gets it once
-    assert "search: '', toggled: {}, narrowToggled: {}, narrowedBy: ''" in JS and "if (!seen) { saved.push('harvestYear');" in JS
+    assert "search: '', toggled: {}, narrowToggled: {}, narrowedBy: '', cardScroll: {}" in JS and "if (!seen) { saved.push('harvestYear');" in JS
