@@ -987,6 +987,19 @@ CREATE TABLE IF NOT EXISTS shipment_lines (
 );
 CREATE INDEX IF NOT EXISTS idx_shipline_ship ON shipment_lines(shipment_id);
 
+-- What was changed on a shipment after it was created (append-only): a correction of its units or ship date, or a cancel / reinstate. before / after are JSON
+-- {shipDate, status, lines: [{fgLotId, lot, sku, qty, early}]}; created_at is when it was ENTERED (the Ending Balance Report needs both that and the ship date).
+CREATE TABLE IF NOT EXISTS shipment_log (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    shipment_id INTEGER NOT NULL REFERENCES shipments(id),
+    event       TEXT NOT NULL,               -- corrected | status
+    reason      TEXT,
+    before_json TEXT NOT NULL,
+    after_json  TEXT NOT NULL,
+    created_by  TEXT,
+    created_at  TEXT NOT NULL
+);
+
 -- Inventory write-offs / disposals (reason is required). Covers stabilized
 -- totes, finished-goods lots, and consumables.
 CREATE TABLE IF NOT EXISTS disposals (
@@ -1495,7 +1508,7 @@ CREATE TABLE IF NOT EXISTS release_events (
     run_id       INTEGER NOT NULL,
     event_type   TEXT NOT NULL,     -- submitted | review_approved | review_returned | resubmitted |
                                     -- released | release_rejected | reopened | voided | legacy_release |
-                                    -- fg_lot_edited | lab_result_hold | loss_opened | loss_confirmed | loss_closed (KW-99, run_id 0 when the report has no run)
+                                    -- fg_lot_edited | shipment_corrected | lab_result_hold | loss_opened | loss_confirmed | loss_closed (KW-99, run_id 0 when the report has no run)
     user_id      INTEGER,
     user_name    TEXT,
     user_email   TEXT,
@@ -18971,6 +18984,7 @@ class Handler(BaseHTTPRequestHandler):
                         "SELECT t.lot_number FROM run_inputs ri JOIN tote_lots t ON t.id=ri.tote_lot_id "
                         "WHERE ri.run_id=? ORDER BY t.lot_number", (run["id"],))]
             lines.append({"id": ln["id"], "lot": ln["fg_lot_number"], "sku": ln["sku_code"], "beforeMetals": bool(ln["released_early"]),
+                          "fgLotId": ln["fg_lot_id"], "onHand": (fg["qty"] or 0) if fg and fg["status"] == "on_hand" else 0,
                           "packageSize": ln["package_size"], "qty": ln["qty"],
                           "litresEach": ln["litres_each"],
                           "litres": round((ln["qty"] or 0) * (ln["litres_each"] or 0), 2),
@@ -18990,9 +19004,13 @@ class Handler(BaseHTTPRequestHandler):
                "notes": r["notes"], "createdBy": r["created_by"],
                "destination": r["destination_name"], "beforeMetals": bool(r["conditional_release"]),
                "lineCount": agg["lines"], "units": agg["units"],
-               "litres": round(agg["litres"] or 0, 1)}
+               "litres": round(agg["litres"] or 0, 1),
+               "revision": conn.execute("SELECT COUNT(*) FROM shipment_log WHERE shipment_id=? AND event='corrected'", (r["id"],)).fetchone()[0]}
         if with_lines:
             out["lines"] = self._shipment_trace(conn, r["id"])
+            out["log"] = [{"event": x["event"], "reason": x["reason"], "by": x["created_by"], "at": x["created_at"],
+                           "changes": shipment_changes(json.loads(x["before_json"]), json.loads(x["after_json"]))}
+                          for x in conn.execute("SELECT * FROM shipment_log WHERE shipment_id=? ORDER BY id", (r["id"],))]
         return out
 
     def route_shipments(self, method, seg, query, conn, user):
@@ -19019,7 +19037,12 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET":
                 return {"shipment": self._shipment_public(conn, r, with_lines=True)}
             if method == "PUT":
-                return self.update_shipment(conn, r)
+                return self.update_shipment(conn, r, user)
+        if len(seg) == 4 and seg[2].isdigit() and seg[3] == "correct" and method == "POST":
+            r = conn.execute("SELECT * FROM shipments WHERE id=?", (int(seg[2]),)).fetchone()
+            if not r:
+                raise ApiError(404, "Shipment not found")
+            return self.correct_shipment(conn, r, user, self._body_json())
         raise ApiError(404, "Unknown shipments endpoint")
 
     def create_shipment(self, conn, user):
@@ -19049,13 +19072,14 @@ class Handler(BaseHTTPRequestHandler):
                 out.append((lot, q))
         return out
 
-    def _shipment_with_qa_release(self, conn, user, d):
+    def _shipment_with_qa_release(self, conn, user, d, into=None):
         """POST /api/shipments (KW-100). A shipment may include Pending Release lots of ANY reviewed run: a Quality Manager releases those units for THIS shipment, before the heavy-metals results,
         by signing once for the whole shipment (password + reason). Only heavy metals can be outstanding for a run (release_for_shipment_check), the customer's destination must not require
-        them, nothing can be overridden, the rest of each run stays Pending Release. One hash-chained `release_for_shipment` event per run. A shipment with no Pending Release lot is the normal one."""
+        them, nothing can be overridden, the rest of each run stays Pending Release. One hash-chained `release_for_shipment` event per run. A shipment with no Pending Release lot is the normal one.
+        `into` = the existing shipment row the lines are added to (`correct_shipment`): every rule is the same."""
         asked = self._awaiting_qa_lots(conn, d)
         if not asked:
-            return self._make_shipment(conn, user, d)
+            return self._make_shipment(conn, user, d, into=into)
         if not release_for_shipment_enabled(conn):
             raise ApiError(403, "Releasing units for shipment is switched off (Calculations page: 'Release: allow units to be released for shipment before the heavy-metals results')", "conditional_off")
         self._require_quality_manager(user, "release units for a shipment before the heavy-metals results")
@@ -19092,11 +19116,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._release_void(conn, run, user, hashes[rid], "Production log differs from the log that was reviewed")
                 conn.commit()
                 raise ApiError(409, "The production log of %s changed after it was reviewed - it has been returned to review" % run["processing_lot"])
-        ship = self._make_shipment(conn, user, d, for_release=runs)["shipment"]
+        had = {x["fg_lot_id"]: x["qty"] for x in conn.execute("SELECT fg_lot_id, SUM(qty) qty FROM shipment_lines WHERE shipment_id=? AND released_early=1 GROUP BY fg_lot_id",
+                                                              (into["id"] if into else 0,))}          # already released for this shipment: not part of what is signed now
+        ship = self._make_shipment(conn, user, d, for_release=runs, into=into)["shipment"]
         by_run = {}
-        for x in conn.execute("SELECT sl.fg_lot_number, sl.qty, sl.released_early, f.run_id FROM shipment_lines sl JOIN fg_lots f ON f.id=sl.fg_lot_id WHERE sl.shipment_id=? ORDER BY sl.id", (ship["id"],)):
-            if x["released_early"]:
-                by_run.setdefault(x["run_id"], []).append({"lot": x["fg_lot_number"], "qty": x["qty"], "releasedEarly": True})
+        for x in conn.execute("SELECT sl.fg_lot_id, sl.fg_lot_number, sl.qty, sl.released_early, f.run_id FROM shipment_lines sl JOIN fg_lots f ON f.id=sl.fg_lot_id WHERE sl.shipment_id=? ORDER BY sl.id", (ship["id"],)):
+            new_units = x["qty"] - had.get(x["fg_lot_id"], 0)
+            if x["released_early"] and new_units > 0:
+                by_run.setdefault(x["run_id"], []).append({"lot": x["fg_lot_number"], "qty": new_units, "releasedEarly": True})
         for rid, run in runs.items():
             pending = release_for_shipment_check(conn, run, gates[rid])["pending"]
             release_log(conn, rid, "release_for_shipment", user, capacity=capacity,
@@ -19147,9 +19174,10 @@ class Handler(BaseHTTPRequestHandler):
         return {"enabled": enabled, "canSign": can_sign, "lots": lots, "recentMetals": recent,
                 "pendingTests": sorted({t for i in run_info.values() for t in i["pending"]}), "customerProblem": cust_why}
 
-    def _make_shipment(self, conn, user, d, for_release=None):
+    def _make_shipment(self, conn, user, d, for_release=None, into=None):
         """Create a shipment. `for_release` = {run id: run row} of the runs whose Pending Release lots are released for THIS shipment (KW-100, `_shipment_with_qa_release`): those lots go out as
-        'early' lines (released_early = 1, and the shipment is marked) and the same shipment may carry any released On-hand stock. Every other line follows the normal rule: On-hand lots of released runs only."""
+        'early' lines (released_early = 1, and the shipment is marked) and the same shipment may carry any released On-hand stock. Every other line follows the normal rule: On-hand lots of released runs only.
+        `into` = an existing shipment row: the lines are added to it instead."""
         cust = conn.execute("SELECT * FROM customers WHERE id=?",
                             (d.get("customerId"),)).fetchone()
         if not cust:
@@ -19201,6 +19229,8 @@ class Handler(BaseHTTPRequestHandler):
                 prepared.append((self._assign_sku(conn, current, sku, qty, user, "Assigned when shipping", for_release=early), qty, early))
 
         prepared = [(self._release_unit_lot(conn, fg, qty) if early else fg, qty, early) for fg, qty, early in prepared]        # released units are a lot of their own
+        if into:
+            return self._ship_lines(conn, into["id"], prepared)
         seq = conn.execute("SELECT COUNT(*) c FROM shipments").fetchone()["c"] + 1
         ship_no = (d.get("shipmentNo") or "").strip() or "SH-%s-%03d" % (ship_date.replace("-", ""), seq)
         if conn.execute("SELECT 1 FROM shipments WHERE shipment_no=?", (ship_no,)).fetchone():
@@ -19214,13 +19244,20 @@ class Handler(BaseHTTPRequestHandler):
             (ship_no, cust["id"], ship_date, "shipped", d.get("carrier"), d.get("trackingNo"),
              d.get("reference"), ship_to, d.get("notes"), user["name"] if user else None, now_iso(),
              dest["id"] if dest else None, dest["name"] if dest else None, 1 if any(e for _f, _q, e in prepared) else 0))
-        sid = cur.lastrowid
+        return self._ship_lines(conn, cur.lastrowid, prepared)
+
+    def _ship_lines(self, conn, sid, prepared):
+        """Put [(lot row, units, released early?)] on a shipment and take the units out of finished-goods stock. A lot already on the shipment gets them on its own line."""
+        cur = conn.cursor()
         for fg, qty, early in prepared:
-            cur.execute(
-                "INSERT INTO shipment_lines (shipment_id,fg_lot_id,fg_lot_number,sku_code,"
-                "package_size,qty,litres_each,released_early) VALUES (?,?,?,?,?,?,?,?)",
-                (sid, fg["id"], fg["fg_lot_number"], fg["sku_code"], fg["package_size"], qty,
-                 fg["litres_each"], 1 if early else 0))
+            cur.execute("UPDATE shipment_lines SET qty=qty+? WHERE id=(SELECT MIN(id) FROM shipment_lines WHERE shipment_id=? AND fg_lot_id=? AND released_early=? AND sku_code IS ?)",
+                        (qty, sid, fg["id"], 1 if early else 0, fg["sku_code"]))
+            if cur.rowcount != 1:
+                cur.execute(
+                    "INSERT INTO shipment_lines (shipment_id,fg_lot_id,fg_lot_number,sku_code,"
+                    "package_size,qty,litres_each,released_early) VALUES (?,?,?,?,?,?,?,?)",
+                    (sid, fg["id"], fg["fg_lot_number"], fg["sku_code"], fg["package_size"], qty,
+                     fg["litres_each"], 1 if early else 0))
             # relative and conditional: stock can never go below zero, whatever else ran in between
             cur.execute("UPDATE fg_lots SET qty=qty-?, status=CASE WHEN qty-?<=0 THEN 'sold' ELSE status END WHERE id=? AND qty>=?",
                         (qty, qty, fg["id"], qty))
@@ -19229,32 +19266,135 @@ class Handler(BaseHTTPRequestHandler):
         r = conn.execute("SELECT * FROM shipments WHERE id=?", (sid,)).fetchone()
         return {"shipment": self._shipment_public(conn, r, with_lines=True)}
 
-    def update_shipment(self, conn, r):
+    def _return_shipped_units(self, conn, ln, units):
+        """Units of a shipment line go back to finished-goods stock (the shipment is cancelled, or corrected to fewer units)."""
+        fg = conn.execute("SELECT * FROM fg_lots WHERE id=?", (ln["fg_lot_id"],)).fetchone()
+        if not fg:
+            return
+        nq = (fg["qty"] or 0) + units
+        # Restocked units return to sellable stock only if the run is still released.
+        run = conn.execute("SELECT * FROM production_runs WHERE id=?", (fg["run_id"],)).fetchone()
+        back = "on_hand" if (not run or run["release_state"] in (None, "legacy", "released")) else "pending_release"
+        if run and run["release_state"] == "released" and release_conformance_problems(conn, run):
+            back = "hold"                                                 # a released run whose results no longer pass: its other lots are on hold for the same reason
+        # units coming back to a lot that was disposed in the meantime need a Quality decision: hold them
+        status = back if fg["status"] == "sold" and nq > 0 else ("hold" if fg["status"] == "disposed" and nq > 0 else fg["status"])
+        parent = conn.execute("SELECT * FROM fg_lots WHERE id=?", (fg["parent_lot_id"],)).fetchone() if (ln["released_early"] and fg["parent_lot_id"]) else None
+        if parent and parent["release_basis"] is None and parent["sku_code"] == fg["sku_code"] and parent["status"] == "pending_release":
+            # KW-100: units released for a shipment from a split lot go back to the lot they were split from; the released lot keeps only what is still sold
+            conn.execute("UPDATE fg_lots SET qty=qty+? WHERE id=?", (units, parent["id"]))
+        else:
+            conn.execute("UPDATE fg_lots SET qty=?, status=? WHERE id=?", (nq, status, fg["id"]))
+            if ln["released_early"]:                          # the units are back, and no longer released without the heavy-metals results
+                conn.execute("UPDATE fg_lots SET release_basis=NULL WHERE id=?", (fg["id"],))
+
+    @staticmethod
+    def _log_shipment(conn, sid, event, reason, before, user):
+        after = shipment_state(conn, sid)
+        conn.execute("INSERT INTO shipment_log (shipment_id,event,reason,before_json,after_json,created_by,created_at) VALUES (?,?,?,?,?,?,?)",
+                     (sid, event, reason, json.dumps(before), json.dumps(after), user["name"] if user else None, now_iso()))
+        return after
+
+    def correct_shipment(self, conn, r, user, d):
+        """POST /api/shipments/<id>/correct {reason, shipDate?, lines: [{lineId, qty}], add: [{fgLotId, qty, skuCode?}], revision?, password?, releaseComment?}: the
+        shipment does not match what left the building. A Production or Quality Manager, a reason, all or nothing. More units leave stock under the SAME rules as a new
+        shipment (released lots; an SKU assignment or a release before the heavy-metals results is signed); fewer units go back to stock. `lines` holds the units a line
+        SHOULD have (0 takes the lot off). Recorded in shipment_log and, for every run it touches, in the hash-chained audit trail."""
+        if not self._is_manager(user):
+            raise ApiError(403, "Only a Production Manager or Quality Manager can correct a shipment")
+        if r["status"] == "cancelled":
+            raise ApiError(409, "This shipment is cancelled: reinstate it before correcting it", "shipment_cancelled")
+        reason = " ".join(str(d.get("reason") or "").split())
+        if len(reason) < 3:
+            raise ApiError(400, "Enter the reason for the correction (it is recorded in the audit trail)", "reason_required")
+        revision = conn.execute("SELECT COUNT(*) FROM shipment_log WHERE shipment_id=? AND event='corrected'", (r["id"],)).fetchone()[0]
+        if d.get("revision") is not None and d["revision"] != revision:
+            raise ApiError(409, "Someone else corrected this shipment while you had it open. Close this window and open it again", "stale")
+        ship_date = str(d.get("shipDate") or r["ship_date"]).strip()
+        if ship_date != r["ship_date"]:
+            try:
+                ship_date = datetime.date.fromisoformat(ship_date).isoformat()
+            except ValueError:
+                raise ApiError(400, "Enter a valid ship date (YYYY-MM-DD)")
+            if ship_date > today_iso():
+                raise ApiError(400, "The ship date cannot be in the future")
+
+        def whole(v, what):
+            q = numn(v)
+            if q is None or q < 0 or q != int(q):
+                raise ApiError(400, "Units of %s must be a whole number, zero or more" % what)
+            return int(q)
+
+        current = {x["id"]: x for x in conn.execute("SELECT * FROM shipment_lines WHERE shipment_id=?", (r["id"],))}
+        more, fewer, seen = [], [], set()
+        for x in d.get("lines") or []:
+            ln = current.get(x.get("lineId"))
+            if not ln or ln["id"] in seen:
+                raise ApiError(400, "A line of this correction is not on the shipment (or is there twice). Open the shipment again")
+            seen.add(ln["id"])
+            if numn(x.get("qty")) == ln["qty"]:
+                continue
+            diff = whole(x.get("qty"), ln["fg_lot_number"]) - ln["qty"]
+            if diff < 0:
+                fewer.append((ln, -diff))
+                continue
+            fg = conn.execute("SELECT * FROM fg_lots WHERE id=?", (ln["fg_lot_id"],)).fetchone()
+            here = fg["qty"] if fg and fg["status"] == "on_hand" else 0
+            if here < diff:
+                raise ApiError(400, "Only %g more of %s on hand (asked %g). Add the units from the lot they came from" % (here, ln["fg_lot_number"], diff))
+            more.append({"fgLotId": fg["id"], "qty": diff})
+        for x in d.get("add") or []:
+            fg = conn.execute("SELECT * FROM fg_lots WHERE id=?", (x.get("fgLotId"),)).fetchone()
+            if not fg:
+                raise ApiError(400, "A lot to add was not found")
+            q = whole(x.get("qty"), fg["fg_lot_number"])
+            if q:
+                more.append({"fgLotId": fg["id"], "qty": q, "skuCode": x.get("skuCode")})
+        if not more and not fewer and ship_date == r["ship_date"]:
+            raise ApiError(400, "Nothing was changed on this shipment", "no_change")
+        if sum(x["qty"] for x in current.values()) + sum(x["qty"] for x in more) - sum(q for _l, q in fewer) <= 0:
+            raise ApiError(400, "A shipment needs at least one unit: cancel it instead (Edit > Status)", "nothing_left")
+        off = {ln["id"] for ln, q in fewer if q >= ln["qty"]}
+        check = [x["fgLotId"] for x in more] + ([x["fg_lot_id"] for x in current.values() if x["id"] not in off] if ship_date != r["ship_date"] else [])
+        for fid in check:
+            fg = conn.execute("SELECT * FROM fg_lots WHERE id=?", (fid,)).fetchone()
+            if fg and fg["produced_date"] and fg["produced_date"][:10] > ship_date:
+                raise ApiError(400, "%s was produced on %s, after the ship date %s" % (fg["fg_lot_number"], fg["produced_date"][:10], ship_date), "before_production")
+
+        before = shipment_state(conn, r["id"])
+        if more:                                                          # first: a refusal here must not leave anything half done
+            self._shipment_with_qa_release(conn, user, {"customerId": r["customer_id"], "lines": more, "password": d.get("password"),
+                                                        "comment": d.get("releaseComment")}, into=r)
+        for ln, q in fewer:
+            self._return_shipped_units(conn, ln, q)
+            conn.execute("UPDATE shipment_lines SET qty=qty-? WHERE id=?", (q, ln["id"]))
+            conn.execute("DELETE FROM shipment_lines WHERE id=? AND qty<=0", (ln["id"],))
+        conn.execute("UPDATE shipments SET ship_date=?, conditional_release=(SELECT COUNT(*)>0 FROM shipment_lines WHERE shipment_id=? AND released_early=1) WHERE id=?",
+                     (ship_date, r["id"], r["id"]))
+        after = self._log_shipment(conn, r["id"], "corrected", reason, before, user)
+        changes = shipment_changes(before, after)
+        lots = {x["fgLotId"] for x in before["lines"] + after["lines"]} if ship_date != r["ship_date"] else {c["fgLotId"] for c in changes}
+        runs = {}
+        for fid in sorted(x for x in lots if x):
+            runs.setdefault(conn.execute("SELECT run_id FROM fg_lots WHERE id=?", (fid,)).fetchone()["run_id"] or 0, set()).add(fid)
+        for rid, fids in sorted(runs.items()):
+            mine = [c for c in changes if not c.get("fgLotId") or c["fgLotId"] in fids]
+            release_log(conn, rid, "shipment_corrected", user, capacity="Quality Manager" if self._is_quality_manager(user) else "Production Manager",
+                        meaning="Shipment %s corrected: %s." % (r["shipment_no"], "; ".join("%s %s -> %s" % (c["what"], c["from"], c["to"]) for c in mine)),
+                        comment=reason, detail={"shipment": r["shipment_no"], "changes": mine})
+        return {"shipment": self._shipment_public(conn, conn.execute("SELECT * FROM shipments WHERE id=?", (r["id"],)).fetchone(), with_lines=True)}
+
+    def update_shipment(self, conn, r, user):
         d = self._body_json()
+        before = shipment_state(conn, r["id"])
         new_status = d.get("status", r["status"])
         old_status = r["status"]
         if new_status not in ("shipped", "delivered", "cancelled"):
             raise ApiError(400, "Invalid status")
         # Cancelling restocks the shipped units; un-cancelling re-deducts them.
         if new_status == "cancelled" and old_status != "cancelled":
-            for ln in conn.execute("SELECT * FROM shipment_lines WHERE shipment_id=?", (r["id"],)):
-                fg = conn.execute("SELECT * FROM fg_lots WHERE id=?", (ln["fg_lot_id"],)).fetchone()
-                if fg:
-                    nq = (fg["qty"] or 0) + (ln["qty"] or 0)
-                    # Restocked units return to sellable stock only if the run is still released.
-                    rs = conn.execute("SELECT release_state FROM production_runs WHERE id=?",
-                                      (fg["run_id"],)).fetchone()
-                    back = "on_hand" if (not rs or rs["release_state"] in (None, "legacy", "released")) else "pending_release"
-                    # units coming back to a lot that was disposed in the meantime need a Quality decision: hold them
-                    status = back if fg["status"] == "sold" and nq > 0 else ("hold" if fg["status"] == "disposed" and nq > 0 else fg["status"])
-                    parent = conn.execute("SELECT * FROM fg_lots WHERE id=?", (fg["parent_lot_id"],)).fetchone() if (ln["released_early"] and fg["parent_lot_id"]) else None
-                    if parent and parent["release_basis"] is None and parent["sku_code"] == fg["sku_code"] and parent["status"] == "pending_release":
-                        # KW-100: units released for a shipment from a split lot go back to the lot they were split from; the released lot keeps only what is still sold
-                        conn.execute("UPDATE fg_lots SET qty=qty+? WHERE id=?", (ln["qty"] or 0, parent["id"]))
-                    else:
-                        conn.execute("UPDATE fg_lots SET qty=?, status=? WHERE id=?", (nq, status, fg["id"]))
-                        if ln["released_early"]:                          # the units are back, and no longer released without the heavy-metals results
-                            conn.execute("UPDATE fg_lots SET release_basis=NULL WHERE id=?", (fg["id"],))
+            for ln in conn.execute("SELECT * FROM shipment_lines WHERE shipment_id=?", (r["id"],)).fetchall():
+                self._return_shipped_units(conn, ln, ln["qty"] or 0)
         elif old_status == "cancelled" and new_status != "cancelled":
             for ln in conn.execute("SELECT * FROM shipment_lines WHERE shipment_id=?", (r["id"],)):
                 fg = conn.execute("SELECT * FROM fg_lots WHERE id=?", (ln["fg_lot_id"],)).fetchone()
@@ -19275,6 +19415,8 @@ class Handler(BaseHTTPRequestHandler):
              d["trackingNo"] if "trackingNo" in d else r["tracking_no"],
              d["reference"] if "reference" in d else r["reference"],
              d["notes"] if "notes" in d else r["notes"], r["id"]))
+        if new_status != old_status:
+            self._log_shipment(conn, r["id"], "status", None, before, user)
         return {"shipment": self._shipment_public(
             conn, conn.execute("SELECT * FROM shipments WHERE id=?", (r["id"],)).fetchone(),
             with_lines=True)}
@@ -20231,6 +20373,82 @@ def release_status_at(events, legacy, lot):
     return own.get(lot, status)
 
 
+def shipment_state(conn, sid):
+    """A shipment as shipment_log keeps it."""
+    r = conn.execute("SELECT * FROM shipments WHERE id=?", (sid,)).fetchone()
+    return {"shipDate": r["ship_date"], "status": r["status"], "lines": [
+        {"fgLotId": x["fg_lot_id"], "lot": x["fg_lot_number"], "sku": x["sku_code"], "qty": x["qty"], "early": bool(x["released_early"])}
+        for x in conn.execute("SELECT * FROM shipment_lines WHERE shipment_id=? ORDER BY id", (sid,))]}
+
+
+def shipment_units(state):
+    """{lot id: units} a shipment (as shipment_state gives it) has taken out of stock; a cancelled one none."""
+    out = {}
+    for x in state["lines"] if state["status"] != "cancelled" else []:
+        out[x["fgLotId"]] = out.get(x["fgLotId"], 0) + (x["qty"] or 0)
+    return out
+
+
+def shipment_changes(before, after):
+    """What differs between two shipment states: [{what, from, to, fgLotId?}] (a lot's units, whatever the status)."""
+    out = [{"what": label, "from": before[k], "to": after[k]} for k, label in (("shipDate", "Ship date"), ("status", "Status")) if before[k] != after[k]]
+    names = {x["fgLotId"]: x["lot"] for x in before["lines"] + after["lines"]}
+    a, b = shipment_units(dict(before, status="")), shipment_units(dict(after, status=""))
+    return out + [{"what": lot, "from": "%g" % a.get(i, 0), "to": "%g" % b.get(i, 0), "fgLotId": i} for i, lot in names.items() if a.get(i, 0) != b.get(i, 0)]
+
+
+def ship_date_differences(conn, day, moment):
+    """Finished goods leave the building on the SHIP DATE, whenever the shipment or its correction was entered. -> ({lot id: units to put back (+) or take off (-)} that
+    turn the stock recorded by `moment` into the stock at the end of `day`, the lots whose units were released before the heavy-metals results). A cancelled shipment is
+    left as it was entered."""
+    diff, early = {}, set()
+    for s in conn.execute("SELECT id, ship_date, created_at FROM shipments WHERE status!='cancelled'").fetchall():
+        now = shipment_state(conn, s["id"])
+        if s["created_at"] > moment:
+            entered = {}
+        else:
+            log = conn.execute("SELECT before_json FROM shipment_log WHERE shipment_id=? AND created_at>? ORDER BY id LIMIT 1", (s["id"], moment)).fetchone()
+            entered = shipment_units(json.loads(log["before_json"]) if log else now)
+        left = shipment_units(now) if s["ship_date"][:10] <= day else {}
+        for i in set(entered) | set(left):
+            if i:
+                diff[i] = diff.get(i, 0) + entered.get(i, 0) - left.get(i, 0)
+        early |= {x["fgLotId"] for x in now["lines"] if x["early"]}
+    return {i: q for i, q in diff.items() if q}, early
+
+
+def take_units(conn, units, lot, qty):
+    """Take `qty` units of a lot out of {lot id: units}; what it does not hold (it was split off later) comes from the lot it was split from. -> the units not found."""
+    while lot and qty > 0:
+        got = min(max(units.get(lot, 0), 0), qty)
+        if got:
+            units[lot] -= got
+            qty -= got
+        r = conn.execute("SELECT parent_lot_id FROM fg_lots WHERE id=?", (lot,)).fetchone()
+        lot = r["parent_lot_id"] if r else None
+    return qty
+
+
+def recorded_fg(conn, day, end):
+    """The finished goods at the end of a day from the balance history, with every shipment counted from its ship date. -> (rows, units shipped by then that no lot
+    recorded by then held)."""
+    rows = [dict(r) for r in balances_at(conn, "fg", end)]
+    diff, early = ship_date_differences(conn, day, end)
+    stock = {r["ref_id"]: r for r in rows if r["status"] in FG_BALANCE_STATUS}
+    for r in list(rows):
+        i, back = r["ref_id"], diff.get(r["ref_id"], 0)
+        if back > 0 and i in stock:
+            r["qty"] = (r["qty"] or 0) + back
+        elif back > 0:                                                # entered as shipped before it left: it was still here
+            stock[i] = dict(r, status="pending_release" if i in early else "on_hand", qty=back)
+            rows.append(stock[i])
+    units = {i: r["qty"] or 0 for i, r in stock.items()}
+    missing = sum(take_units(conn, units, i, -q) for i, q in diff.items() if q < 0)
+    for i, r in stock.items():
+        r["qty"] = units[i]
+    return rows, missing
+
+
 def estimated_fg(conn, day, end, start):
     """KW-111: the finished goods on a day BEFORE the balance history began: the starting picture of every lot whose run date is not later than the day, plus the
     units shipped, disposed of or taken off by a unit change after it. Status from the release audit trail, location from the move log, an SKU assigned later
@@ -20238,10 +20456,12 @@ def estimated_fg(conn, day, end, start):
     lots = {r["id"]: r for r in conn.execute("SELECT f.*, r.run_date, r.release_state FROM fg_lots f LEFT JOIN production_runs r ON r.id=f.run_id")}
     by_number = {r["fg_lot_number"]: i for i, r in lots.items()}
     back = {}
-    for r in conn.execute("SELECT l.fg_lot_id AS id, SUM(l.qty) AS q FROM shipment_lines l JOIN shipments s ON s.id=l.shipment_id WHERE s.status!='cancelled' AND s.ship_date>?"
-                          " AND s.created_at<=? GROUP BY l.fg_lot_id UNION ALL SELECT entity_id, SUM(qty) FROM disposals WHERE entity_type='fg' AND disposed_date>?"
-                          " AND created_at<=? GROUP BY entity_id", (day, start, day, start)):
+    for r in conn.execute("SELECT entity_id AS id, SUM(qty) AS q FROM disposals WHERE entity_type='fg' AND disposed_date>? AND created_at<=? GROUP BY entity_id", (day, start)):
         back[r["id"]] = back.get(r["id"], 0) + (r["q"] or 0)
+    shipped = ship_date_differences(conn, day, start)[0]
+    for i, q in shipped.items():
+        if q > 0:
+            back[i] = back.get(i, 0) + q
     events, legacy, assigned_later, changed_later = {}, set(), set(), set()
     for e in conn.execute("SELECT run_id, event_type, detail, created_at FROM release_events WHERE created_at<=? ORDER BY id", (start,)):
         detail = json.loads(e["detail"] or "{}")
@@ -20258,12 +20478,17 @@ def estimated_fg(conn, day, end, start):
         elif e["event_type"] == "fg_lot_edited" and "qty" in (detail.get("changes") or {}) and detail.get("lot") in by_number:
             q, i = detail["changes"]["qty"], by_number[detail["lot"]]
             back[i] = back.get(i, 0) + num(q.get("from")) - num(q.get("to"))
+    first = first_balances(conn, "fg", start)
+    held = {h["ref_id"]: (h["qty"] or 0) + back.get(h["ref_id"], 0) for h in first}
+    for i, q in shipped.items():
+        if q < 0:                                                     # shipped by the day, but entered after the history began
+            take_units(conn, held, i, -q)
     pools = {}                                                        # units split or moved inside one run: {run: {(sku, assigned, litres, status, location): units}}
-    for h in first_balances(conn, "fg", start):
+    for h in first:
         f = lots.get(h["ref_id"])
         if not f or (f["run_date"] or f["produced_date"] or pacific_day_of(f["created_at"])) > day:
             continue
-        units = (h["qty"] or 0) + back.get(h["ref_id"], 0)
+        units = held[h["ref_id"]]
         if units <= 0:
             continue
         later = f["fg_lot_number"] in assigned_later
@@ -20307,7 +20532,7 @@ def status_filter(query, name, statuses):
 
 
 def ending_balance_report(conn, query):
-    """Inventory at the end of one Pacific day. Totes, finished goods and unit costs come from balance_history; packaging and reagents from the stock
+    """Inventory at the end of one Pacific day. Totes, finished goods (shipments counted from their SHIP DATE, `recorded_fg`) and unit costs come from balance_history; packaging and reagents from the stock
     ledger (on hand now minus every line entered later). Before the history began totes and finished goods are an ESTIMATE, and every section, tile and export
     says so (decision N. Wrana 2026-12-16)."""
     raw = (query.get("asOf", [""])[0] or "").strip()
@@ -20331,7 +20556,7 @@ def ending_balance_report(conn, query):
     estimate = " (estimate)" if estimated else ""
     tile_sub = "estimate, " if estimated else ""
     totes_then, undated = estimated_totes(conn, day.isoformat(), end, start["at"]) if estimated else (balances_at(conn, "tote", end) if recorded else [], 0)
-    fg_then = estimated_fg(conn, day.isoformat(), end, start["at"]) if estimated else (balances_at(conn, "fg", end) if recorded else [])
+    fg_then, unplaced = (estimated_fg(conn, day.isoformat(), end, start["at"]), 0) if estimated else (recorded_fg(conn, day.isoformat(), end) if recorded else ([], 0))
     blank = lambda v: (v or "").strip() or "Not recorded"
     sites = {r["code"]: r["name"] for r in conn.execute("SELECT code, name FROM sites")}
     species = {r["code"]: (r["common"] or r["name"]) for r in conn.execute("SELECT * FROM species")}
@@ -20414,6 +20639,8 @@ def ending_balance_report(conn, query):
     if estimated:
         notes.append("Estimate, not a recorded balance: exact balances start on %s. Worked back from the run, shipment and disposal dates, the unit changes, the release audit trail and"
                      " the move log. A change that was never logged is missing." % since)
+    if unplaced:
+        notes.append("%g unit(s) with a ship date up to this day were not in the finished goods recorded by then (produced or entered later), so they could not be taken off." % unplaced)
     sections.append({"key": "finishedGoods", "title": "Finished goods" + estimate, "available": known, "estimated": estimated,
                      "columns": [col("SKU", width=34), col("Location", width=24), col("Status", width=16), col("Units", "int", 10), col("Litres", "hundred", 14)],
                      "rows": rows, "levels": levels, "depth": 1, "total": [total(fg_filter), None, None, units, litres] if known else None, "notes": notes})
@@ -20430,7 +20657,7 @@ def ending_balance_report(conn, query):
     return {"asOf": day.isoformat(), "subtitle": "As of %s" % day.isoformat(), "fileName": "kelpworks-ending-balance-%s%s" % (day.isoformat(), "-filtered" if tote_filter or fg_filter else ""), "tiles": tiles, "sections": sections,
             "note": ("Balances as they stand now: the day is not over. " if end > now.isoformat() + "Z" else "Balances at the end of the day (midnight Pacific). ")
             + ("Feedstock and finished goods are ESTIMATES: KelpWorks keeps exact balances from %s. " % since if estimated else "")
-            + "A change counts from the day it was entered in KelpWorks%s; write-offs are listed by their disposal date." % (" (an estimate goes by the dates on the records)" if estimated else "")
+            + "A change counts from the day it was entered in KelpWorks%s; finished goods leave on the ship date of their shipment, and write-offs are listed by their disposal date." % (" (an estimate goes by the dates on the records)" if estimated else "")
             + " Kilograms, litres and total values are rounded down to the nearest 100; they are added up before rounding, so a total can be more than its rows."}
 
 
