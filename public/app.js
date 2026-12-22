@@ -7809,7 +7809,9 @@ async function openLotTrace(id) {
     body.append(el('div', { style: 'margin-top:10px;display:flex;gap:8px;flex-wrap:wrap' },
       el('button', { type: 'button', class: l.onHold ? '' : 'danger', onclick: () => holdLot(l) }, l.onHold ? 'Release the hold' : 'Put this lot on hold'),
       el('button', { type: 'button', class: 'secondary', onclick: () => editLot(l) }, 'Correct details…'),
-      el('button', { type: 'button', class: 'secondary', title: 'Unit cost, pack and quantity received (Quality Manager or administrator)', onclick: () => correctReceipt(l) }, 'Correct receipt…')));
+      el('button', { type: 'button', class: 'secondary', title: 'Unit cost, pack and quantity received (Quality Manager or administrator)', onclick: () => correctReceipt(l) }, 'Correct receipt…'),
+      el('button', { type: 'button', class: 'secondary', onclick: () => putBackInLot(d),
+        title: 'Link stock that is on hand but not in a lot back to this lot, when a stocktake count took it out by mistake (Quality Manager or administrator)' }, 'Put stock back in this lot…')));
   }
   if (d.log.length) body.append(el('details', { class: 'accordion' }, el('summary', {}, 'History (' + d.log.length + ')'), el('div', { class: 'accordion-body' },
     table(['When', 'By', 'What', 'Reason'], d.log.map(g => [fmtWhen(g.at), g.by || '—', (g.event === 'received' ? 'Received ' : '') + (g.detail || ''), g.reason || '—'])))));
@@ -7872,8 +7874,47 @@ async function correctReceipt(l) {
       if (selPack()) { body.packId = +packSel.value; body.packs = +packsInp.value; }
       else { body.packId = null; body.qtyReceived = +qtyInp.value; }
       await api('POST', '/lots/' + l.id + '/correct', body);
-      toast('Corrected'); await lotReload(l.id);
+      toast('Corrected'); await lotReload(l.id); await refreshInventoryItems();
     }, 'Save the correction');
+}
+// KW-112: redraw the Inventory Items table behind an open window (the window and the page's scroll position stay). The change is already saved, so a failed redraw is only a message.
+async function refreshInventoryItems() {
+  if (State.tab !== 'consumables') return;
+  const y = window.scrollY, fresh = el('div', {});
+  try { await pageConsumables(fresh); } catch (e) { toast('Saved, but the Inventory Items table could not be refreshed: ' + e.message, true); return; }
+  if (State.tab !== 'consumables') return;
+  $('#view').replaceChildren(...fresh.childNodes);
+  window.scrollTo(0, y);
+}
+// KW-112: link stock that is on hand but in no lot back to the lot a stocktake count took it from. Nothing moves: only the lot's Left and the count's recorded use change.
+function putBackInLot(d) {
+  const l = d.lot, q = v => fmt(v, v % 1 ? 2 : 0) + ' ' + l.unit, r6 = v => Math.round(v * 1e6) / 1e6;
+  if (!d.countUses.length) { toast('No stocktake count took stock from this lot, so there is nothing to put back.', true); return; }
+  if (!(d.notInALot > 0)) { toast('All of this item’s stock is already in a lot, so there is nothing to put back.', true); return; }
+  const sel = selectFrom('', d.countUses.map(u => [String(u.useId), fmtWhen(u.date) + ' — ' + u.reason + ' — ' + q(u.qty)]));
+  const qty = el('input', { type: 'number', min: '0', step: 'any' });
+  const reason = el('input', { placeholder: 'e.g. counted to 0 by mistake before a transfer' });
+  const use = () => d.countUses.find(u => String(u.useId) === sel.value);
+  const most = () => Math.min(use().qty, d.notInALot);
+  const preview = el('div', {}), note = el('div', { class: 'help' });
+  const draw = () => {
+    const n = +qty.value, ok = n > 0 && n <= most() + 1e-9;
+    note.textContent = 'At most ' + q(most()) + ' can be put back from this count.';
+    note.style.color = ok ? '' : 'var(--danger)';
+    preview.innerHTML = '';
+    preview.append(table(['', 'Before', 'After'], [['Left in this lot', l.qtyRemaining, 1], ['Used by this count', use().qty, -1], ['On hand, not in a lot', d.notInALot, -1]]
+      .map(([label, v, sign]) => [label, num(q(v)), num(ok ? q(r6(v + sign * n)) : '—')]), [false, true, true]));
+  };
+  sel.addEventListener('change', () => { qty.value = String(most()); draw(); });
+  qty.addEventListener('input', draw);
+  qty.value = String(most()); draw();
+  modal('Put stock back in lot ' + l.lotCode, el('div', {},
+    el('div', { class: 'help' }, 'Use this when a stocktake count took stock out of this lot by mistake and the stock is still on hand. No stock moves: on hand, the locations and the quantity received stay the same. The change is logged with your name and the reason.'),
+    field('Count to take back', sel), field('Quantity to put back (' + l.unit + ')', qty), note, preview, field('Reason (required)', reason)),
+    async () => {
+      await api('POST', '/lots/' + l.id + '/put-back', { useId: +sel.value, qty: qty.value, reason: reason.value });
+      toast('Put back in the lot'); await lotReload(l.id); await refreshInventoryItems();
+    }, 'Put back');
 }
 async function moveLotUse(l, u) {
   const r = await api('GET', '/consumables/' + l.consumableId + '/lots');
