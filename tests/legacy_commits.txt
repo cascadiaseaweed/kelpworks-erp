@@ -87,3 +87,4 @@ a4f2080  2026-12-14  Inventory item windows in headed sections by kind of item; 
 0d6f22c  2026-12-16  One-time correction of lot PKG-005-20260410-01, with every change recorded (PR 163) merged to main and live
 dce887e  2026-12-22  Correct a shipment after it was created: units, lots and ship date; finished goods in the Ending Balance Report count from the ship date (KW-114) (PR 164) merged to main and live
 451f230  2026-12-22  Put stock back in a lot after a mistaken stocktake count; Inventory Items refreshes after a lot correction (KW-112) (PR 168) merged to main and live
+e00bb16  2026-12-23  Harvest year on feedstock, Feedstock Inventory grouped by year, species and farm, Ending Balance Report by harvest year (KW-113) (PR 170) merged to main and live
