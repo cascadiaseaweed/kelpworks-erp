@@ -899,6 +899,8 @@ location (adding it, check-in, stock routes, finished-goods moves: 400); given a
   `ALLOW_RESTORE` (a live server answers 403): it validates everything first (manifest, safe member names, SQLite integrity), replaces the DB via sqlite's backup API and
   the three folders, re-runs `init_db()` (migrations), then `scrub_for_staging` resets EVERY user's password to `KELP_ERP_STAGING_PASSWORD`. `GET /api/env` (public) drives the
   amber STAGING banner. Admin UI: "Download full backup" everywhere, the restore box only on staging. Covered by `tests/test_staging.py`.
+  **Test user** (KW-116; tests in `tests/test_staging_test_user.py`): `ensure_staging_test_user` gives a STAGING server (never live or development) the account `STAGING_TEST_USER` "Test User (staging)", an ordinary user with every permission off and the
+  staging password: created at start when missing and otherwise left alone (what an administrator switches on survives a restart); a restore (`scrub_for_staging`) switches everything off again. **A new permission column on `users` must be added to its reset.**
 
 ## Frontend conventions (`public/app.js`)
 

@@ -64,6 +64,16 @@ Menu names are as of writing and may be worded slightly differently in the Rende
 
 What staging cannot tell you: how real users will behave with a change, or anything that depends on the live service's own settings (environment variables). After a live deploy, do the spot-check in [release-guide.md](release-guide.md).
 
+## Testing permissions with the test user
+
+Staging has an account that the live site never has: **Test User (staging)**, sign-in address `testuser@kelp.local`, with the **staging password** (KW-116). It is an ordinary user with every permission off: not an administrator, Production Manager, Quality Manager or Production Log Amender. It can still do ordinary data entry.
+
+1. Sign in as the test user in a **private / incognito window**, so you stay signed in as yourself in the normal one. Check what a person without the permission sees, and that the change is refused where it should be.
+2. As yourself (an administrator), open Admin > Users and switch on one permission for the test user. Reload the test user's window and check again.
+3. Switch the permission off when you are done. What you set stays after a deploy or restart; **a restore switches everything off again**.
+
+The account is created when a staging server starts and after every restore. It needs `KELP_ERP_STAGING_PASSWORD` (8+ characters) to be set. If its password was changed, reset it in Admin > Users or do a restore.
+
 ## Filling staging with test production runs
 
 Live has few runs (it was cleared for the clean start), so a copy of it may not hold the runs a change request needs: drafts part-way through the log, runs waiting for review, runs waiting for Quality, released runs with stock on hand. `tools/seed_test_runs.py` makes them through the same API the browser uses, so every rule, log line and stock movement is real. Step-by-step work instruction and every argument: [`docs/seed-test-runs.md`](seed-test-runs.md).
@@ -86,6 +96,7 @@ To start again from a clean copy, refresh staging from live ([above](#refreshing
 - Replaces the staging database and every document, lab template and SOP with the backup's.
 - Runs the migrations, so a copy of live made by older code is upgraded to the code under test (a good way to try a migration on real data).
 - Resets **every** user's password to the staging password and clears "must change password". Live passwords never work on staging.
+- Creates the [test user](#testing-permissions-with-the-test-user) again, with every permission off.
 - Keeps real names, customers, lots and lab results, so tests are realistic. Treat the staging URL as internal: do not share it outside the company.
 - Does not copy anything back to live. There is no way to send staging data to the live site.
 - Refuses a file that is not a KelpWorks full backup (no manifest, damaged database, unexpected paths), before anything is changed.
