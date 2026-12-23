@@ -37,7 +37,7 @@ KelpWorks-Records/
 │  └─ 2026/2026-08/2026-08-21_DuBois-Chemicals-Canada-Inc_IN-60133189/
 │     └─ IN-60133189_Invoice_<original-name>.pdf   IN-60133189_Delivery-Doc_...   IN-60133189_CoA_...   IN-60133189_Freight-Invoice_...
 └─ 07_Site-Metals/
-   └─ JAM-SL/   JAM-SL_Site-Metals_2026-08-25_VR26-05008-007.pdf      the lab report of every site metals record (site and species code, report date, report number)
+   └─ JAM-SL/2026/   JAM-SL-2026_Site-Metals_2026-08-25_VR26-05008-007.pdf      the lab report of every site metals record (site, species, harvest year, report date, report number)
 ```
 
 - **Which runs:** every *finalized* run (a draft is still changing). A run's folder is named from its lot, product and run date **the first time it is archived and
@@ -46,7 +46,7 @@ KelpWorks-Records/
   (`RCPT-<n>` in place of the invoice number when it was not known when the first document was archived). The folder and the file-name key are fixed the first time a document of the delivery is
   archived, so correcting the invoice number or supplier later does not move anything; the corrected details appear in `receiving_index.csv`. A document is archived as uploaded and never changes,
   and a new document is simply a new file. The sync script needs no change to carry these files.
-- **Site metals reports:** the lab report of every site metals record (Product Release > Site metals), approved, failed or withdrawn, is in `07_Site-Metals/<site>-<species>/`. A record and its file never change, so
+- **Site metals reports:** the lab report of every site metals record (Product Release > Site metals), approved, failed or withdrawn, is in `07_Site-Metals/<site>-<species>/<harvest year>/`. A record and its file never change, so
   a new analysis is simply a new file. The sync script needs no change.
 - **File names:** `<processing lot>_<document type>_<detail>.<extension>`: letters, numbers, hyphens and underscores only, the lot first so a search for it finds everything.
   The full convention (also covering SOPs, SDS and shipments) is in `README_Naming-Convention.txt`, which the sync writes into the library.

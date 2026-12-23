@@ -1,7 +1,7 @@
-"""KW-117: heavy metals approved once per site + species.
+"""KW-117: heavy metals approved once per site + species + harvest year (a "source").
 
-The metals category of the release gate is met by the run's OWN passing results, or by an approved, passing, in-date site metals record for EVERY site + species in its accepted feedstock.
-A failed or withdrawn record stops the source at once and holds its unsold released product; an overdue one only stops new releases. Each test uses its own site + species (a record is
+The metals category of the release gate is met by the run's OWN passing results, or by an approved, passing, in-date site metals record for EVERY source in its accepted feedstock.
+A failed or withdrawn record stops the source at once and holds its unsold released product; an overdue one only stops new releases. Each test uses its own source (a record is
 about a source, not about a run), so the tests do not touch each other.
 """
 import base64
@@ -40,7 +40,7 @@ def people(srv):
 def record(people, site, species, report, metals=None, who="qm", drop=(), date=None, **extra):
     """POST /api/site-metals with a typed report: eleven passing metals unless `metals` / `drop` say otherwise."""
     values = {k: v for k, v in dict(METALS, **(metals or {})).items() if k not in drop}
-    body = {"site": site, "species": species, "labName": "Test Lab", "reportNumber": report, "reportDate": date or ago(10), "filename": "site.pdf", "dataB64": PDF,
+    body = {"site": site, "species": species, "harvestYear": 2026, "labName": "Test Lab", "reportNumber": report, "reportDate": date or ago(10), "filename": "site.pdf", "dataB64": PDF,
             "password": people[{"admin": "qm"}.get(who, who) + "_pw"], "results": [{"specCode": k, "value": v, "unit": "ppm"} for k, v in values.items()]}
     body.update(extra)
     return people[who].post("/api/site-metals", body)
@@ -72,10 +72,10 @@ def add_results(people, rid, values, report="R-1", **extra):
 
 
 def reviewed_run(srv, people, *sources, totes=None, packs=2, micro=True):
-    """A finalized, reviewed run on one tote of each (site, species), TDS and microbial fine, no heavy metals of its own."""
+    """A finalized, reviewed run on one tote of each (site, species[, harvest date]), TDS and microbial fine, no heavy metals of its own."""
     ids = list(totes or [])
-    for site, species in sources:
-        ids += harvest_totes(people["admin"], 1, site=site, species=species)
+    for src in sources:
+        ids += harvest_totes(people["admin"], 1, *src)
     rid, f = finalize_run(people["admin"], ids, pack=((IBC, packs),))
     assert f.ok, f.text
     sql(srv, "UPDATE production_runs SET packaging_tds_pct=1.5 WHERE id=?", (rid,))
@@ -97,8 +97,8 @@ def events(people, rid, kind):
     return [e for e in detail(people, rid)["events"] if e["type"] == kind]
 
 
-def source(people, site, species):
-    return people["qm"].get("/api/site-metals/source?site=%s&species=%s" % (site, species)).json
+def source(people, site, species, year=2026):
+    return people["qm"].get("/api/site-metals/source?site=%s&species=%s&year=%d" % (site, species, year)).json
 
 
 def statuses(srv, rid):
@@ -168,6 +168,37 @@ def test_a_blend_is_judged_on_every_tote_that_went_into_it(srv, people):
     assert "Diplock Island, Giant Kelp" in release(people, rid).json["error"]
     approve(people, "DIP", "MT", "S-301")
     assert release(people, rid).status == 200
+
+
+# ---- every harvest year needs its own report ----
+
+def test_each_harvest_year_needs_its_own_record(srv, people):
+    new, old = ("KOD", "SL", "2025-05-04"), ("KOD", "SL", "2024-05-04")
+    approve(people, "KOD", "SL", "Y-25", harvestYear=2025)
+    mixed, old_only = reviewed_run(srv, people, new, old), reviewed_run(srv, people, old)
+    for rid in (mixed, old_only):
+        r = release(people, rid)
+        assert r.status == 409 and "2024 Kodiak, Sugar Kelp has no approved" in r.json["error"] and "2025 Kodiak" not in r.json["error"], r.text
+    assert [s["year"] for s in detail(people, mixed)["siteMetals"]["sources"]] == [2024, 2025]
+    assert source(people, "KOD", "SL", 2024)["history"] == [] and len(source(people, "KOD", "SL", 2025)["history"]) == 1
+    y24 = approve(people, "KOD", "SL", "Y-24", harvestYear=2024)
+    new_only = reviewed_run(srv, people, new)
+    for rid in (mixed, old_only, new_only):
+        assert release(people, rid).status == 200
+    assert sorted(u["harvestYear"] for u in events(people, mixed, "released")[0]["detail"]["siteMetals"]) == [2024, 2025]
+    withdraw(people, y24).raise_for_status()                                          # stops the 2024 harvest only
+    assert (statuses(srv, mixed), statuses(srv, old_only), statuses(srv, new_only)) == ({"hold"}, {"hold"}, {"on_hand"})
+    assert source(people, "KOD", "SL", 2025)["state"] == "approved"
+    rows = [s["year"] for s in people["plain"].get("/api/site-metals").json["sources"] if (s["site"], s["species"]) == ("KOD", "SL")]
+    assert rows == sorted(rows, reverse=True) and rows[-2:] == [2025, 2024], "newest harvest year first"
+
+
+def test_the_harvest_year_is_required_and_the_report_cannot_be_older(people):
+    for bad in ("", None, "26", "last year", 1999):
+        r = record(people, "KOD", "MT", "Y-1", harvestYear=bad)
+        assert r.status == 400 and "harvest year" in r.json["error"], (bad, r.text)
+    r = record(people, "KOD", "MT", "Y-1", harvestYear=TODAY.year + 1)
+    assert r.status == 400 and "before the" in r.json["error"]
 
 
 # ---- (e): overdue ----
@@ -325,7 +356,10 @@ def test_a_record_can_be_made_from_a_run_of_one_source_only(srv, people):
         # the run's own sample ID gives no warning
         lot = sql(s2, "SELECT processing_lot FROM production_runs WHERE id=?", (one,))[0][0]
         add_results(who, one, {"apc": "<5"}, "MICRO-2", reportDate="2026-06-02", sampleRef="LOT " + str(int(lot[-3:]))).raise_for_status()
-        for rid, why in ((two, "more than one site or species"), (old, "before the run was made")):
+        years = reviewed_run(s2, who, ("JAM", "SL"), ("JAM", "SL", "2025-05-04"))
+        add_results(who, years, METALS, "RUN-Y", reportDate="2026-06-01").raise_for_status()
+        many = "more than one site, species or harvest year"
+        for rid, why in ((two, many), (years, many), (old, "before the run was made")):
             r = qm.post("/api/site-metals", {"fromRunId": rid, "password": q["password"]})
             assert r.status == 409 and r.json["code"] == "not_usable" and why in r.json["error"], r.text
         r = qm.post("/api/site-metals", {"fromRunId": one, "password": q["password"]})
@@ -398,4 +432,4 @@ def test_the_list_the_report_file_and_the_archive(srv, people):
     f = people["plain"].get("/api/site-metals/%d/attachments/%d/download" % (rec, rec))
     assert f.status == 200 and f.body == b"%PDF-1.4 site metals report"
     files = [x for x in people["admin"].get("/api/archive/manifest").json["files"] if x["path"].startswith("07_Site-Metals/")]
-    assert any("JAM-MT" in x["path"] and jam["record"]["reportNumber"] in x["path"] for x in files), [x["path"] for x in files]
+    assert any(x["path"].startswith("07_Site-Metals/JAM-MT/2026/JAM-MT-2026_Site-Metals_") and jam["record"]["reportNumber"] in x["path"] for x in files), [x["path"] for x in files]

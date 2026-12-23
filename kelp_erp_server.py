@@ -226,7 +226,7 @@ SETTINGS_DEFAULTS = [
     ("coa_application_periods", 1, "Certificate of Analysis: application periods",
      "Number of applications the metal loading accumulates over (a multiplier on the kg metal/ha: loading = mg/kg x application rate x this / 1,000,000). 1 = a single application."),
     ("site_metals_review_months", 12, "Site metals records: review interval (months)",
-     "How long a site's approved heavy-metals analysis counts for new releases: its review date is the lab report date plus this many months (a Quality Manager may set an earlier date, not a later one). "
+     "How long the approved heavy-metals analysis of a site, species and harvest year counts for new releases: its review date is the lab report date plus this many months (a Quality Manager may set an earlier date, not a later one). "
      "After the review date the record stops counting for NEW releases; product already released is not affected."),
     ("site_metals_warning_days", 30, "Site metals records: due-soon warning (days)",
      "Product Release > Site metals marks a record as due soon when its review date is this many days away or less."),
@@ -1712,13 +1712,14 @@ CREATE TABLE IF NOT EXISTS lab_results (
 );
 CREATE INDEX IF NOT EXISTS idx_lab_results_run ON lab_results(run_id);
 
--- Site metals (KW-117): the heavy-metals analysis of FINISHED EXTRACT made from one site and one species, signed by a Quality Manager. Append-only: a record is never edited or deleted;
--- a new one for the same site + species replaces the one before it (the newest row is the current one). The only thing ever written later is the withdrawal (once). Every signature is a
+-- Site metals (KW-117): the heavy-metals analysis of FINISHED EXTRACT made from one site, one species and one harvest year, signed by a Quality Manager. Append-only: a record is never edited or deleted;
+-- a new one for the same site + species + harvest year replaces the one before it (the newest row is the current one). The only thing ever written later is the withdrawal (once). Every signature is a
 -- hash-chained release_events line (site_metals_approved / _failed / _withdrawn, run_id 0) carrying the SHA-256 of the record, its results and its report file.
 CREATE TABLE IF NOT EXISTS site_metals_records (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     site_code        TEXT NOT NULL,
     species_code     TEXT NOT NULL,
+    harvest_year     INTEGER,                       -- the harvest year of the feedstock the analysis covers (the code always sets it; an additive column, so not NOT NULL)
     status           TEXT NOT NULL,                 -- approved | failed (what the results showed when it was signed)
     lab_name         TEXT NOT NULL,
     report_number    TEXT NOT NULL,
@@ -3575,8 +3576,8 @@ def coa_evaluate(conn, r):
 RELEASE_RULE_TEXT = {"pass": "Must pass", "min": "Must be at or above the lower limit"}
 
 
-# ---- Site metals (KW-117): heavy metals approved once per site + species -----------------------------------------------------------------------------------------------------
-# The metals category of the release gate is met by the run's OWN passing results, or by an approved, passing, in-date site metals record for EVERY site + species in its accepted feedstock.
+# ---- Site metals (KW-117): heavy metals approved once per source = site + species + harvest year -----------------------------------------------------------------------------------------------------
+# The metals category of the release gate is met by the run's OWN passing results, or by an approved, passing, in-date site metals record for EVERY source in its accepted feedstock.
 # The state of a source is always worked out from its newest record, never stored: approved | overdue (past its review date: no new release, released product unaffected) | not_passing (approved,
 # but its results do not pass today's limits / application rate: no new release) | failed | withdrawn (both stop it at once and hold unsold released product) | none.
 SITE_METALS_BLOCKED = ("failed", "withdrawn")
@@ -3589,20 +3590,20 @@ def site_metals_specs(conn):
     return conn.execute("SELECT * FROM coa_specs WHERE grp=? AND basis='metal' ORDER BY sort, code", (CONDITIONAL_CATEGORY,)).fetchall()
 
 
-def source_label(conn, site, species):
-    """'James Island, Sugar Kelp'."""
+def source_label(conn, site, species, year):
+    """'2026 James Island, Sugar Kelp': the harvest year first, as everywhere a site is listed (KW-113)."""
     a = conn.execute("SELECT name FROM sites WHERE code=?", (site,)).fetchone()
     b = conn.execute("SELECT name, common FROM species WHERE code=?", (species,)).fetchone()
-    return "%s, %s" % (a["name"] if a and a["name"] else site, (b["common"] or b["name"]) if b else species)
+    return "%s %s, %s" % (year or NO_HARVEST_YEAR, a["name"] if a and a["name"] else site, (b["common"] or b["name"]) if b else species)
 
 
 def tote_metal_sources(conn, tote_id, _seen=None):
-    """(set of (site, species), [lots whose origin is not known]) of one tote. A tote made in Pre-Processing is traced to the totes that went into it, however deep."""
+    """(set of (site, species, harvest year), [lots whose origin is not known]) of one tote. A tote made in Pre-Processing is traced to the totes that went into it, however deep."""
     seen = _seen if _seen is not None else set()
     if tote_id in seen:
         return set(), []
     seen.add(tote_id)
-    t = conn.execute("SELECT id, lot_number, site_code, species_code, preproc_batch_id FROM tote_lots WHERE id=?", (tote_id,)).fetchone()
+    t = conn.execute("SELECT id, lot_number, site_code, species_code, checkin_date, preproc_batch_id FROM tote_lots WHERE id=?", (tote_id,)).fetchone()
     if not t:
         return set(), ["tote %s" % tote_id]
     if t["preproc_batch_id"]:
@@ -3615,9 +3616,10 @@ def tote_metal_sources(conn, tote_id, _seen=None):
             pairs |= p
             unknown += u
         return pairs, unknown
-    if not t["site_code"] or not t["species_code"] or "MIX" in (t["site_code"], t["species_code"]):
+    year = harvest_year_of(t["checkin_date"])
+    if not t["site_code"] or not t["species_code"] or not year or "MIX" in (t["site_code"], t["species_code"]):
         return set(), [t["lot_number"]]
-    return {(t["site_code"], t["species_code"])}, []
+    return {(t["site_code"], t["species_code"], year)}, []
 
 
 def run_accepted_totes(conn, run):
@@ -3639,7 +3641,7 @@ def run_accepted_totes(conn, run):
 
 def site_metals_hash(conn, rec):
     """SHA-256 of a record as it was signed: every stored column except the later withdrawal, plus its results."""
-    r = {k: rec[k] for k in rec.keys() if not k.startswith("withdrawn_")}
+    r = {k: rec[k] for k in rec.keys() if not k.startswith("withdrawn_") and not (k == "harvest_year" and rec[k] is None)}
     rows = [dict(x) for x in conn.execute("SELECT * FROM site_metals_results WHERE record_id=? ORDER BY id", (rec["id"],))]
     return hashlib.sha256(_canon({"record": r, "results": rows}).encode("utf-8")).hexdigest()
 
@@ -3657,11 +3659,11 @@ def site_metals_results(conn, record_id):
     return out
 
 
-def site_metals_state(conn, site, species):
-    """The current standing of one site + species -> {site, species, label, state, stateLabel, ok, reason, record (row) or None, results}."""
-    rec = conn.execute("SELECT * FROM site_metals_records WHERE site_code=? AND species_code=? ORDER BY id DESC LIMIT 1", (site, species)).fetchone()
-    label = source_label(conn, site, species)
-    out = {"site": site, "species": species, "label": label, "state": "none", "ok": False, "record": rec, "results": {}, "reason": "%s has no approved site metals record" % label}
+def site_metals_state(conn, site, species, year):
+    """The current standing of one source -> {site, species, year, label, state, stateLabel, ok, reason, record (row) or None, results}."""
+    rec = conn.execute("SELECT * FROM site_metals_records WHERE site_code=? AND species_code=? AND harvest_year=? ORDER BY id DESC LIMIT 1", (site, species, year)).fetchone()
+    label = source_label(conn, site, species, year)
+    out = {"site": site, "species": species, "year": year, "label": label, "state": "none", "ok": False, "record": rec, "results": {}, "reason": "%s has no approved site metals record" % label}
     if rec:
         out["results"] = site_metals_results(conn, rec["id"])
         missing = [x["name"] for x in site_metals_specs(conn) if x["code"] not in out["results"]]
@@ -3688,11 +3690,11 @@ def site_metals_for_totes(conn, tote_ids):
         p, u = tote_metal_sources(conn, t)
         pairs |= p
         unknown += u
-    sources = [site_metals_state(conn, a, b) for a, b in sorted(pairs)]
+    sources = [site_metals_state(conn, a, b, y) for a, b, y in sorted(pairs)]
     unknown = sorted(set(unknown))
     reasons = [x["reason"] for x in sources if not x["ok"]]
     if unknown:
-        reasons.append("the site and species of %s cannot be traced" % ", ".join(unknown))
+        reasons.append("the site, species and harvest year of %s cannot be traced" % ", ".join(unknown))
     if not sources and not unknown:
         reasons.append("no accepted feedstock is recorded")
     return {"sources": sources, "untraced": unknown, "covered": not reasons, "blocked": [x for x in sources if x["state"] in SITE_METALS_BLOCKED], "reason": "; ".join(reasons)}
@@ -3703,13 +3705,13 @@ def site_metals_for_run(conn, run):
 
 
 def site_metals_record_public(conn, rec):
-    return {"id": rec["id"], "site": rec["site_code"], "species": rec["species_code"], "label": source_label(conn, rec["site_code"], rec["species_code"]), "status": rec["status"],
+    return {"id": rec["id"], "site": rec["site_code"], "species": rec["species_code"], "year": rec["harvest_year"], "label": source_label(conn, rec["site_code"], rec["species_code"], rec["harvest_year"]), "status": rec["status"],
             "labName": rec["lab_name"], "reportNumber": rec["report_number"], "reportDate": rec["report_date"], "sampleRef": rec["sample_ref"], "reviewDate": rec["review_date"],
             "sourceRunId": rec["source_run_id"], "comment": rec["comment"], "filename": rec["filename"], "signedBy": rec["signed_by"], "signedAt": rec["signed_at"],
             "withdrawnAt": rec["withdrawn_at"], "withdrawnBy": rec["withdrawn_by"], "withdrawnReason": rec["withdrawn_reason"]}
 
 
-def site_metals_failed_runs(conn, site, species, since=None):
+def site_metals_failed_runs(conn, site, species, year, since=None):
     """Runs whose accepted feedstock contains this source and whose OWN heavy metals fail now: [{runId, lot, failed}]. `since` = only results entered from that moment on."""
     out = []
     for x in conn.execute("SELECT l.run_id, MAX(l.entered_at) at FROM lab_results l JOIN coa_specs c ON c.code=l.spec_code WHERE c.grp=? AND l.voided_at IS NULL GROUP BY l.run_id",
@@ -3720,7 +3722,7 @@ def site_metals_failed_runs(conn, site, species, since=None):
         failed = [y for y in coa_evaluate(conn, run)["rows"] if y["group"] == CONDITIONAL_CATEGORY and y["status"] == "fail"] if run else []
         if since:
             failed = [y for y in failed if (y["result"]["enteredAt"] or "") >= since]
-        if failed and any((site, species) in tote_metal_sources(conn, t)[0] for t in run_accepted_totes(conn, run)):
+        if failed and any((site, species, year) in tote_metal_sources(conn, t)[0] for t in run_accepted_totes(conn, run)):
             out.append({"runId": run["id"], "lot": run["processing_lot"], "failed": [y["name"] for y in failed]})
     return out
 
@@ -3732,7 +3734,7 @@ def site_metals_warnings(conn, state):
     if not rec or rec["status"] != "approved" or rec["withdrawn_at"]:
         return []
     out = ["Run %s, made from this source, FAILED its own heavy metals (%s). Decide whether this record must be withdrawn" % (x["lot"], ", ".join(x["failed"]))
-           for x in site_metals_failed_runs(conn, rec["site_code"], rec["species_code"], rec["signed_at"])]
+           for x in site_metals_failed_runs(conn, rec["site_code"], rec["species_code"], rec["harvest_year"], rec["signed_at"])]
     voided = conn.execute("SELECT l.analyte, l.void_reason FROM site_metals_results r JOIN lab_results l ON l.id=r.lab_result_id WHERE r.record_id=? AND l.voided_at IS NOT NULL ORDER BY l.id", (rec["id"],)).fetchall()
     if voided:
         out.append("Run results this record was copied from have been voided since: " + "; ".join("%s (%s)" % (x["analyte"], x["void_reason"]) for x in voided))
@@ -3742,7 +3744,7 @@ def site_metals_warnings(conn, state):
 def site_metals_public(conn, view):
     """The JSON form of site_metals_for_totes."""
     return {"covered": view["covered"], "reason": view["reason"], "untraced": view["untraced"],
-            "sources": [{"site": x["site"], "species": x["species"], "label": x["label"], "state": x["state"], "stateLabel": x["stateLabel"], "ok": x["ok"], "reason": x["reason"],
+            "sources": [{"site": x["site"], "species": x["species"], "year": x["year"], "label": x["label"], "state": x["state"], "stateLabel": x["stateLabel"], "ok": x["ok"], "reason": x["reason"],
                          "record": site_metals_record_public(conn, x["record"]) if x["record"] else None, "warnings": site_metals_warnings(conn, x)} for x in view["sources"]]}
 
 
@@ -3835,7 +3837,7 @@ def release_gate(conn, r):
     -> [{code, name, group, rule, ruleText, spec, result, status, ok, reason}]. A run can be released only when every item is ok.
     Rule 'pass': a result is on file and it passes the specification (a heavy metal that cannot be judged, for example because the application rate is not set,
     does not pass). Rule 'min': a result is on file and it is at or above the specification's lower limit (the upper limit is not a release condition).
-    Heavy metals (KW-117): the run's own results come first; a metal with no usable result of its own is met by the site metals records when they cover every site + species in the accepted
+    Heavy metals (KW-117): the run's own results come first; a metal with no usable result of its own is met by the site metals records when they cover every site + species + harvest year in the accepted
     feedstock (`via` = 'site'; the result text says it is a site analysis). A failed own result is never covered. When they do not cover it, `siteReason` says why.
     A run finished as a loss (KW-99, `no_output`) made no product, so there is nothing to release: no gate."""
     if r["release_state"] == "no_output":
@@ -4346,7 +4348,7 @@ def build_coa_pdf(S, logo_path=None):
     for x in S.get("siteMetals") or []:                             # KW-117: never presented as results of this lot
         pdf.space(130)
         pdf.heading("Heavy metals - site analysis: " + x["label"])
-        pdf.note("NOT results of this lot. Heavy metals are assessed by an approved analysis of finished extract made from feedstock of the same site and species: %s, laboratory report %s, dated %s."
+        pdf.note("NOT results of this lot. Heavy metals are assessed by an approved analysis of finished extract made from feedstock of the same site, species and harvest year: %s, laboratory report %s, dated %s."
                  % (x["label"], " ".join(p for p in (x["labName"], x["reportNumber"]) if p), x["reportDate"]), 8.2, (0.1, 0.1, 0.1), False)
         pdf.table(["Test", "Specification", "Site analysis result", "Loading (kg/ha)", "Method", "Conformance"],
                   [[(y["name"], {"bold": True}), y["specText"], y["resultText"], y["loadingText"] or "-", y["method"] or "",
@@ -5735,6 +5737,8 @@ def migrate(conn):
         conn.execute("ALTER TABLE locations ADD COLUMN is_processing INTEGER NOT NULL DEFAULT 0")       # KW-108: the ONE processing site (runs, CIP, pre-processing draw stock here)
     if "location" not in {r["name"] for r in conn.execute("PRAGMA table_info(consumable_txns)")}:
         conn.execute("ALTER TABLE consumable_txns ADD COLUMN location TEXT")                            # KW-108: the location a ledger line changed (NULL = before KW-108)
+    if "harvest_year" not in {r["name"] for r in conn.execute("PRAGMA table_info(site_metals_records)")}:
+        conn.execute("ALTER TABLE site_metals_records ADD COLUMN harvest_year INTEGER")                 # KW-117: a test database that ran the first draft; records signed there name no year and count for nothing
     if "supplier_id" not in {r["name"] for r in conn.execute("PRAGMA table_info(consumable_suppliers)")}:
         conn.execute("ALTER TABLE consumable_suppliers ADD COLUMN supplier_id INTEGER REFERENCES suppliers(id)")        # KW-81: the item's approved-supplier link points at the supplier record
     for tbl, col, ddl in (("inventory_receipts", "currency", "TEXT"), ("inventory_receipts", "freight", "REAL"), ("inventory_receipts", "tax", "REAL"),
@@ -7870,8 +7874,8 @@ ARCHIVE_README = """KelpWorks-Records: folders and file names
                     invoice), one folder per delivery that has a document, written automatically by KelpWorks. Do not edit or rename (it is not read back).
                     <year>/<year-month>/<received date>_<supplier>_<invoice number>/   (RCPT-<n> when the invoice number was not known)
                     receiving_index.csv (in _Index) lists every delivery with its invoice, PO, order and delivery numbers.
-07_Site-Metals      The laboratory report of every site metals record (heavy metals approved once per site and species), one folder per site and
-                    species, written automatically by KelpWorks. Do not edit or rename (it is not read back).
+07_Site-Metals      The laboratory report of every site metals record (heavy metals approved once per site, species and harvest
+                    year), as <site>-<species>/<harvest year>/, written automatically by KelpWorks. Do not edit or rename (it is not read back).
 
 File names
   Letters, numbers, hyphens and underscores only (no spaces). Fields are separated by an underscore, dates are 2026-10-10 style,
@@ -8097,7 +8101,8 @@ def archive_site_metals_entries(conn):
             problems.append({"run": "site metals record %d" % x["id"], "what": x["filename"], "error": "the stored file is missing on the server"})
             continue
         key = archive_slug(x["site_code"], 10) + "-" + archive_slug(x["species_code"], 10)
-        base = "07_Site-Metals/%s/%s_Site-Metals_%s_%s" % (key, key, x["report_date"], archive_slug(x["report_number"], 30, "report"))
+        year = x["harvest_year"] or "no-year"
+        base = "07_Site-Metals/%s/%s/%s-%s_Site-Metals_%s_%s" % (key, year, key, year, x["report_date"], archive_slug(x["report_number"], 30, "report"))
         path = "%s.%s" % (base, archive_ext(x["filename"]))
         if path.lower() in used:
             path = "%s_%d.%s" % (base, x["id"], archive_ext(x["filename"]))
@@ -11732,7 +11737,7 @@ class Handler(BaseHTTPRequestHandler):
             return None
         listed = {x["code"] for x in conn.execute("SELECT code FROM coa_specs WHERE active=1")}
         own = {x["code"] for x in coa_evaluate(conn, r)["rows"] if x["result"]}
-        out = [{"label": source_label(conn, x["site_code"], x["species_code"]), "labName": x["lab_name"], "reportNumber": x["report_number"], "reportDate": x["report_date"],
+        out = [{"label": source_label(conn, x["site_code"], x["species_code"], x["harvest_year"]), "labName": x["lab_name"], "reportNumber": x["report_number"], "reportDate": x["report_date"],
                 "rows": [v for c, v in site_metals_results(conn, x["id"]).items() if c in listed and c not in own]} for x in recs if x]
         return [x for x in out if x["rows"]] or None
 
@@ -11746,16 +11751,16 @@ class Handler(BaseHTTPRequestHandler):
             out["used"] = (json.loads(ev["detail"]) if ev and ev["detail"] else {}).get("siteMetals") or []
         return out
 
-    def _site_metals_runs(self, conn, site, species):
+    def _site_metals_runs(self, conn, site, species, year):
         """The finalized runs whose accepted feedstock contains this source."""
         return [r for r in conn.execute("SELECT * FROM production_runs WHERE status='completed' ORDER BY id").fetchall()
-                if any((site, species) in tote_metal_sources(conn, t)[0] for t in run_accepted_totes(conn, r))]
+                if any((site, species, year) in tote_metal_sources(conn, t)[0] for t in run_accepted_totes(conn, r))]
 
-    def _site_metals_affected(self, conn, site, species):
+    def _site_metals_affected(self, conn, site, species, year):
         """Where product made from this source is now: per run its unsold lots and its shipped units with the customer. `ownResults` = the run has its own full passing metals, so a failed site
         record does not touch it."""
         out = []
-        for r in self._site_metals_runs(conn, site, species):
+        for r in self._site_metals_runs(conn, site, species, year):
             lots = [{"lot": x["fg_lot_number"], "qty": x["qty"], "status": x["status"]} for x in conn.execute(
                 "SELECT fg_lot_number, qty, status FROM fg_lots WHERE run_id=? AND qty>0 AND status IN ('on_hand','hold','pending_release') ORDER BY fg_lot_number", (r["id"],))]
             shipped = [{"lot": x["fg_lot_number"], "qty": x["qty"], "shipment": x["shipment_no"], "shipDate": x["ship_date"], "customer": x["customer"]} for x in conn.execute(
@@ -11777,23 +11782,23 @@ class Handler(BaseHTTPRequestHandler):
             release_log(conn, run["id"], "lab_result_hold", user, capacity="Quality Manager" if user and user["is_quality_manager"] else None,
                         meaning="The site metals record this product depends on failed or was withdrawn (%s); its unsold lots were put on hold." % "; ".join(problems),
                         detail={"problems": problems, "lots": moved, "alreadyShippedLots": shipped, "siteMetals": [
-                            {"recordId": x["record"]["id"], "site": x["site"], "species": x["species"], "reportNumber": x["record"]["report_number"], "state": x["state"]}
+                            {"recordId": x["record"]["id"], "site": x["site"], "species": x["species"], "harvestYear": x["year"], "reportNumber": x["record"]["report_number"], "state": x["state"]}
                             for x in site_metals_for_run(conn, run)["blocked"]]})
         return moved
 
     def _site_metals_stop(self, conn, rec, user, event, meaning, comment):
         """A record failed or was withdrawn: write the audit event with where the product is, then hold every affected unsold released lot."""
-        affected = [x for x in self._site_metals_affected(conn, rec["site_code"], rec["species_code"]) if not x["ownResults"]]
+        affected = [x for x in self._site_metals_affected(conn, rec["site_code"], rec["species_code"], rec["harvest_year"]) if not x["ownResults"]]
         release_log(conn, 0, event, user, capacity="Quality Manager", meaning=meaning, comment=comment, detail=self._site_metals_event(conn, rec, affected=affected))
         for x in affected:
             self._site_metals_hold(conn, conn.execute("SELECT * FROM production_runs WHERE id=?", (x["runId"],)).fetchone(), user)
 
     def _site_metals_event(self, conn, rec, **extra):
-        return dict({"recordId": rec["id"], "site": rec["site_code"], "species": rec["species_code"], "reportNumber": rec["report_number"], "reportDate": rec["report_date"],
+        return dict({"recordId": rec["id"], "site": rec["site_code"], "species": rec["species_code"], "harvestYear": rec["harvest_year"], "reportNumber": rec["report_number"], "reportDate": rec["report_date"],
                      "reviewDate": rec["review_date"], "recordHash": site_metals_hash(conn, rec)}, **extra)
 
     def _site_metals_from_run(self, conn, run):
-        """A run's own metals as a site metals record: only when all its feedstock is ONE site and ONE species, and its results come from one attached report dated on or after the run.
+        """A run's own metals as a site metals record: only when all its feedstock is ONE site, ONE species and ONE harvest year, and its results come from one attached report dated on or after the run.
         Raises 409 with the reason otherwise. -> {site, species, lab, reportNumber, reportDate, sampleRef, results, attachment}"""
         lot = run["processing_lot"]
 
@@ -11803,9 +11808,9 @@ class Handler(BaseHTTPRequestHandler):
             no("the run is not finalized")
         view = site_metals_for_run(conn, run)
         if view["untraced"]:
-            no("the site and species of %s cannot be traced" % ", ".join(view["untraced"]))
+            no("the site, species and harvest year of %s cannot be traced" % ", ".join(view["untraced"]))
         if len(view["sources"]) != 1:
-            no("its feedstock comes from more than one site or species (%s)" % "; ".join(x["label"] for x in view["sources"]) if view["sources"] else "it has no accepted feedstock")
+            no("its feedstock comes from more than one site, species or harvest year (%s)" % "; ".join(x["label"] for x in view["sources"]) if view["sources"] else "it has no accepted feedstock")
         latest = {}
         codes = {x["code"] for x in site_metals_specs(conn)}
         for x in conn.execute("SELECT * FROM lab_results WHERE run_id=? AND voided_at IS NULL AND spec_code IS NOT NULL ORDER BY id", (run["id"],)):
@@ -11826,7 +11831,7 @@ class Handler(BaseHTTPRequestHandler):
         if not os.path.isfile(os.path.join(UPLOAD_DIR, a["stored_name"])):
             no("the file of its lab report is no longer on the server")
         src = view["sources"][0]
-        return {"site": src["site"], "species": src["species"], "label": src["label"], "lab": first["lab_name"], "reportNumber": first["report_number"], "reportDate": first["report_date"],
+        return {"site": src["site"], "species": src["species"], "year": src["year"], "label": src["label"], "lab": first["lab_name"], "reportNumber": first["report_number"], "reportDate": first["report_date"],
                 "sampleRef": first["sample_ref"], "attachment": a, "results": [
                     {"spec_code": x["spec_code"], "analyte": x["analyte"], "qualifier": x["qualifier"], "value_num": x["value_num"], "value_text": x["value_text"], "unit": x["unit"],
                      "method": x["method"], "lab_result_id": x["id"]} for x in latest.values()]}
@@ -11882,7 +11887,7 @@ class Handler(BaseHTTPRequestHandler):
             if not run:
                 raise ApiError(404, "Production run not found")
             src = self._site_metals_from_run(conn, run)
-            site, species, lab, report, rdate, sample = src["site"], src["species"], src["lab"], src["reportNumber"], src["reportDate"], src["sampleRef"]
+            site, species, year, lab, report, rdate, sample = src["site"], src["species"], src["year"], src["lab"], src["reportNumber"], src["reportDate"], src["sampleRef"]
             results, name = src["results"], src["attachment"]["filename"]
             with open(os.path.join(UPLOAD_DIR, src["attachment"]["stored_name"]), "rb") as f:
                 raw = f.read()
@@ -11892,6 +11897,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, "Choose the site")
             if species == "MIX" or not conn.execute("SELECT 1 FROM species WHERE code=?", (species,)).fetchone():
                 raise ApiError(400, "Choose the species")
+            year = str(d.get("harvestYear") or "").strip()
+            if not re.fullmatch(r"20[0-9]{2}", year):
+                raise ApiError(400, "Enter the harvest year of the feedstock, for example %s" % today_iso()[:4])
+            year = int(year)
             lab, report = json_text(d.get("labName"), "The laboratory"), json_text(d.get("reportNumber"), "The lab report number")
             if not lab:
                 raise ApiError(400, "Enter the laboratory")
@@ -11904,8 +11913,10 @@ class Handler(BaseHTTPRequestHandler):
         today = today_iso()
         if rdate > today:
             raise ApiError(400, "The report date cannot be in the future")
+        if int(rdate[:4]) < year:
+            raise ApiError(400, "The report is dated %s, before the %s harvest it is meant to cover" % (rdate, year))
         comment = " ".join(json_text(d.get("comment"), "The comment").split()) or None
-        label = source_label(conn, site, species)
+        label = source_label(conn, site, species, year)
         # the outcome
         rate, periods = coa_metal_factors(conn)
         specs = site_metals_specs(conn)
@@ -11921,8 +11932,8 @@ class Handler(BaseHTTPRequestHandler):
             if unclear:
                 raise ApiError(400, "These results cannot be judged, so the record cannot be approved: " + ", ".join(unclear))
         # its place in the history
-        cur = conn.execute("SELECT * FROM site_metals_records WHERE site_code=? AND species_code=? ORDER BY id DESC LIMIT 1", (site, species)).fetchone()
-        for x in conn.execute("SELECT * FROM site_metals_records WHERE site_code=? AND species_code=? AND report_number=? COLLATE NOCASE", (site, species, report)).fetchall():
+        cur = conn.execute("SELECT * FROM site_metals_records WHERE site_code=? AND species_code=? AND harvest_year=? ORDER BY id DESC LIMIT 1", (site, species, year)).fetchone()
+        for x in conn.execute("SELECT * FROM site_metals_records WHERE site_code=? AND species_code=? AND harvest_year=? AND report_number=? COLLATE NOCASE", (site, species, year, report)).fetchall():
             if x["status"] == "failed" or x["withdrawn_at"]:
                 raise ApiError(409, "Report %s for %s already %s. A new analysis is needed." % (report, label, "FAILED" if x["status"] == "failed" else "was withdrawn"), "report_used")
             if x["id"] == cur["id"]:
@@ -11949,9 +11960,9 @@ class Handler(BaseHTTPRequestHandler):
         stored = self._write_upload(UPLOAD_DIR, raw, os.path.splitext(name)[1][:12])
         now = now_iso()
         rec_id = conn.execute(
-            "INSERT INTO site_metals_records (site_code,species_code,status,lab_name,report_number,report_date,sample_ref,review_date,source_run_id,comment,filename,size,stored_name,file_sha256,"
-            "uploaded_by,uploaded_at,signed_by,signed_by_id,signed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (site, species, status, lab, report, rdate, sample, review, run["id"] if run else None, comment, name, len(raw), stored, hashlib.sha256(raw).hexdigest(),
+            "INSERT INTO site_metals_records (site_code,species_code,harvest_year,status,lab_name,report_number,report_date,sample_ref,review_date,source_run_id,comment,filename,size,stored_name,file_sha256,"
+            "uploaded_by,uploaded_at,signed_by,signed_by_id,signed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (site, species, year, status, lab, report, rdate, sample, review, run["id"] if run else None, comment, name, len(raw), stored, hashlib.sha256(raw).hexdigest(),
              None if run else user["name"], now, user["name"], user["id"], now)).lastrowid
         for x in results:
             conn.execute("INSERT INTO site_metals_results (record_id,spec_code,analyte,qualifier,value_num,value_text,unit,method,lab_result_id) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -11959,43 +11970,43 @@ class Handler(BaseHTTPRequestHandler):
         rec = conn.execute("SELECT * FROM site_metals_records WHERE id=?", (rec_id,)).fetchone()
         if status == "approved":
             release_log(conn, 0, "site_metals_approved", user, capacity="Quality Manager", comment=comment,
-                        meaning="I confirm that report %s is an analysis of finished extract made from %s feedstock, that every heavy metal passes, and I approve it for product made from this site and species until %s."
+                        meaning="I confirm that report %s is an analysis of finished extract made from %s feedstock, that every heavy metal passes, and I approve it for product made from this site, species and harvest year until %s."
                                 % (report, label, review), detail=self._site_metals_event(conn, rec, **({"replaces": cur["id"]} if cur else {})))
         else:
             self._site_metals_stop(conn, rec, user, "site_metals_failed", "I record that report %s, an analysis of finished extract made from %s feedstock, FAILED (%s). Product made from this source is stopped."
                                    % (report, label, ", ".join(failed)), comment)
-        return self._site_metals_source(conn, site, species)
+        return self._site_metals_source(conn, site, species, year)
 
     def _site_metals_withdraw(self, conn, rec, d, user):
         self._require_quality_manager(user, "withdraw a site metals record")
         reason = " ".join(json_text(d.get("reason"), "The reason").split())
-        cur = conn.execute("SELECT MAX(id) m FROM site_metals_records WHERE site_code=? AND species_code=?", (rec["site_code"], rec["species_code"])).fetchone()["m"]
+        cur = conn.execute("SELECT MAX(id) m FROM site_metals_records WHERE site_code=? AND species_code=? AND harvest_year=?", (rec["site_code"], rec["species_code"], rec["harvest_year"])).fetchone()["m"]
         if rec["withdrawn_at"] or rec["status"] != "approved" or rec["id"] != cur:
-            raise ApiError(409, "Only the current approved record of a site and species can be withdrawn")
+            raise ApiError(409, "Only the current approved record of a site, species and harvest year can be withdrawn")
         if len(reason) < 3:
             raise ApiError(400, "Enter the reason for withdrawing this record")
         self._release_signer(conn, user, d, need_quality=True)
         conn.execute("UPDATE site_metals_records SET withdrawn_at=?, withdrawn_by=?, withdrawn_reason=? WHERE id=?", (now_iso(), user["name"], reason, rec["id"]))
         rec = conn.execute("SELECT * FROM site_metals_records WHERE id=?", (rec["id"],)).fetchone()
         self._site_metals_stop(conn, rec, user, "site_metals_withdrawn", "I withdraw the site metals record of %s (report %s). Product made from this source is stopped until a new analysis passes."
-                               % (source_label(conn, rec["site_code"], rec["species_code"]), rec["report_number"]), reason)
-        return self._site_metals_source(conn, rec["site_code"], rec["species_code"])
+                               % (source_label(conn, rec["site_code"], rec["species_code"], rec["harvest_year"]), rec["report_number"]), reason)
+        return self._site_metals_source(conn, rec["site_code"], rec["species_code"], rec["harvest_year"])
 
-    def _site_metals_state_public(self, conn, site, species):
-        st = site_metals_state(conn, site, species)
+    def _site_metals_state_public(self, conn, site, species, year):
+        st = site_metals_state(conn, site, species, year)
         out = site_metals_public(conn, {"covered": st["ok"], "reason": st["reason"], "untraced": [], "sources": [st]})["sources"][0]
         soon = (datetime.date.fromisoformat(today_iso()) + datetime.timedelta(days=float(get_setting_value(conn, "site_metals_warning_days", 30) or 0))).isoformat()
         out["dueSoon"] = st["state"] == "approved" and st["record"]["review_date"] <= soon
         return out
 
-    def _site_metals_source(self, conn, site, species):
-        """Everything about one site + species: its standing, every record ever signed with its results, where its product is, runs that failed their own metals, and runs a record could be made from."""
+    def _site_metals_source(self, conn, site, species, year):
+        """Everything about one site + species + harvest year: its standing, every record ever signed with its results, where its product is, runs that failed their own metals, and runs a record could be made from."""
         history = []
-        for rec in conn.execute("SELECT * FROM site_metals_records WHERE site_code=? AND species_code=? ORDER BY id DESC", (site, species)).fetchall():
+        for rec in conn.execute("SELECT * FROM site_metals_records WHERE site_code=? AND species_code=? AND harvest_year=? ORDER BY id DESC", (site, species, year)).fetchall():
             src = conn.execute("SELECT processing_lot FROM production_runs WHERE id=?", (rec["source_run_id"],)).fetchone() if rec["source_run_id"] else None
             history.append(dict(site_metals_record_public(conn, rec), results=list(site_metals_results(conn, rec["id"]).values()), sourceRun=src["processing_lot"] if src else None))
         candidates = []
-        for r in self._site_metals_runs(conn, site, species):
+        for r in self._site_metals_runs(conn, site, species, year):
             if not conn.execute("SELECT 1 FROM lab_results l JOIN coa_specs c ON c.code=l.spec_code WHERE l.run_id=? AND l.voided_at IS NULL AND c.grp=?", (r["id"], CONDITIONAL_CATEGORY)).fetchone():
                 continue
             try:
@@ -12005,8 +12016,8 @@ class Handler(BaseHTTPRequestHandler):
                 candidates.append({"runId": r["id"], "run": r["processing_lot"], "ok": True, "reportNumber": p["reportNumber"], "reportDate": p["reportDate"], "reason": ""})
             except ApiError as e:
                 candidates.append({"runId": r["id"], "run": r["processing_lot"], "ok": False, "reason": e.message})
-        return dict(self._site_metals_state_public(conn, site, species), history=history, affected=self._site_metals_affected(conn, site, species),
-                    failedRuns=site_metals_failed_runs(conn, site, species), candidates=candidates)
+        return dict(self._site_metals_state_public(conn, site, species, year), history=history, affected=self._site_metals_affected(conn, site, species, year),
+                    failedRuns=site_metals_failed_runs(conn, site, species, year), candidates=candidates)
 
     def route_site_metals(self, method, seg, query, conn, user):
         """/api/site-metals. Everyone reads; only a Quality Manager signs (approve, fail, withdraw). There is no edit and no delete."""
@@ -12014,29 +12025,30 @@ class Handler(BaseHTTPRequestHandler):
             v = query.get(k)
             return (v[0] if isinstance(v, list) else v) or ""
         if seg == ["api", "site-metals"] and method == "GET":
-            pairs = {(x["site_code"], x["species_code"]) for x in conn.execute(
-                "SELECT DISTINCT site_code, species_code FROM tote_lots WHERE preproc_batch_id IS NULL AND COALESCE(site_code,'') NOT IN ('','MIX') AND COALESCE(species_code,'') NOT IN ('','MIX')")}
-            pairs |= {(x["site_code"], x["species_code"]) for x in conn.execute("SELECT DISTINCT site_code, species_code FROM site_metals_records")}
+            pairs = {(x["site_code"], x["species_code"], harvest_year_of(x["checkin_date"])) for x in conn.execute(
+                "SELECT DISTINCT site_code, species_code, checkin_date FROM tote_lots WHERE preproc_batch_id IS NULL AND COALESCE(site_code,'') NOT IN ('','MIX') AND COALESCE(species_code,'') NOT IN ('','MIX')")}
+            pairs |= {(x["site_code"], x["species_code"], x["harvest_year"]) for x in conn.execute("SELECT DISTINCT site_code, species_code, harvest_year FROM site_metals_records")}
+            pairs = {x for x in pairs if x[2]}                               # feedstock without a harvest date can never be covered
             waiting = {}
             for r in conn.execute("SELECT * FROM production_runs WHERE status='completed' AND release_state IN ('pending_review','pending_release','returned','amending')").fetchall():
                 for s in site_metals_for_run(conn, r)["sources"]:
-                    waiting.setdefault((s["site"], s["species"]), []).append({"runId": r["id"], "run": r["processing_lot"]})
-            sources = [dict(self._site_metals_state_public(conn, a, b), waiting=waiting.get((a, b), [])) for a, b in pairs]
+                    waiting.setdefault((s["site"], s["species"], s["year"]), []).append({"runId": r["id"], "run": r["processing_lot"]})
+            sources = [dict(self._site_metals_state_public(conn, a, b, y), waiting=waiting.get((a, b, y), [])) for a, b, y in pairs]
             rate, periods = coa_metal_factors(conn)
-            return {"sources": sorted(sources, key=lambda x: x["label"].lower()), "canSign": bool(user["is_quality_manager"]), "applicationRate": rate, "applicationPeriods": periods,
+            return {"sources": sorted(sources, key=lambda x: (x["label"].split(" ", 1)[1].lower(), -x["year"])), "canSign": bool(user["is_quality_manager"]), "applicationRate": rate, "applicationPeriods": periods,
                     "reviewMonths": float(get_setting_value(conn, "site_metals_review_months", 12) or 0),
                     "specs": [{"code": s["code"], "name": s["name"], "unit": s["unit"], "method": s["method"], "specText": coa_spec_text(s)} for s in site_metals_specs(conn)]}
         if seg == ["api", "site-metals", "check"] and method == "GET":
             ids = [int(x) for x in arg("toteIds").split(",") if x.strip().isdigit()]
             return site_metals_public(conn, site_metals_for_totes(conn, ids))
         if seg == ["api", "site-metals", "source"] and method == "GET":
-            return self._site_metals_source(conn, arg("site"), arg("species"))
+            return self._site_metals_source(conn, arg("site"), arg("species"), int(arg("year")) if arg("year").isdigit() else None)
         if len(seg) == 4 and seg[2] == "from-run" and seg[3].isdigit() and method == "GET":
             run = conn.execute("SELECT * FROM production_runs WHERE id=?", (int(seg[3]),)).fetchone()
             if not run:
                 raise ApiError(404, "Production run not found")
             p = self._site_metals_from_run(conn, run)
-            return {"runId": run["id"], "run": run["processing_lot"], "site": p["site"], "species": p["species"], "label": p["label"], "labName": p["lab"], "reportNumber": p["reportNumber"],
+            return {"runId": run["id"], "run": run["processing_lot"], "site": p["site"], "species": p["species"], "year": p["year"], "label": p["label"], "labName": p["lab"], "reportNumber": p["reportNumber"],
                     "reportDate": p["reportDate"], "sampleRef": p["sampleRef"], "filename": p["attachment"]["filename"],
                     "results": [{"specCode": x["spec_code"], "name": x["analyte"], "resultText": coa_result_text(x) + " " + x["unit"]} for x in p["results"]]}
         if seg == ["api", "site-metals", "scan"] and method == "POST":        # reads a report and proposes the form's fields; nothing is saved
@@ -16873,7 +16885,7 @@ class Handler(BaseHTTPRequestHandler):
             d = json.loads(e["detail"]) if e["detail"] else {}
             site_events.setdefault(d.get("recordId"), {})[e["event_type"]] = d.get("recordHash")
         for x in conn.execute("SELECT * FROM site_metals_records ORDER BY id").fetchall():     # KW-117: each record, its results and its file must be what was signed
-            name = "Site metals record %s of %s" % (x["report_number"], source_label(conn, x["site_code"], x["species_code"]))
+            name = "Site metals record %s of %s" % (x["report_number"], source_label(conn, x["site_code"], x["species_code"], x["harvest_year"]))
             evs, full = site_events.get(x["id"], {}), os.path.join(UPLOAD_DIR, x["stored_name"])
             if "site_metals_" + x["status"] not in evs or (x["withdrawn_at"] and "site_metals_withdrawn" not in evs) or (not x["withdrawn_at"] and "site_metals_withdrawn" in evs):
                 add("error", "Site metals", None, name + " does not match the audit trail: a signature is missing.", "A Quality Manager should investigate; restore from a backup if needed.")
@@ -17238,7 +17250,7 @@ class Handler(BaseHTTPRequestHandler):
                 if failed and not comment:
                     raise ApiError(400, "Results outside specification (%s). Enter a comment explaining why this lot is being released." % ", ".join(failed))
             # KW-117: the exact site metals records this release rests on (a later replacement never changes what was used)
-            site_used = {"siteMetals": [{"recordId": x["record"]["id"], "site": x["site"], "species": x["species"], "label": x["label"], "labName": x["record"]["lab_name"],
+            site_used = {"siteMetals": [{"recordId": x["record"]["id"], "site": x["site"], "species": x["species"], "harvestYear": x["year"], "label": x["label"], "labName": x["record"]["lab_name"],
                                          "reportNumber": x["record"]["report_number"], "reportDate": x["record"]["report_date"], "reviewDate": x["record"]["review_date"],
                                          "recordHash": site_metals_hash(conn, x["record"])} for x in site_metals_for_run(conn, r)["sources"]]
                          } if any(g.get("via") == "site" for g in gate) else {}
