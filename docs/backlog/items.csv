@@ -255,8 +255,34 @@ Likely QM-001 impact: none; to be confirmed when it is built.",Direct request 20
 3. Group totals (totes and kg) add up to the totals shown above the table, with and without filters.
 4. For the same date, the Ending Balance Report's total totes and kg are the same before and after the change, and the screen, PDF, Excel and CSV match.
 5. Selecting, moving and putting totes on hold work from the grouped table.
-6. Automated tests cover the year, the report and unchanged signed production logs.",Not started,N. Wrana,,Y,,,,,,2026-12-16,Claude Code (inbox),
+6. Automated tests cover the year, the report and unchanged signed production logs.",In progress,N. Wrana,Build started 2026-12-22 on branch updates/kw-113-harvest-year.,Y,,,,,,2026-12-22,Claude Code,
 KW-114,Shipping,Shipments,Inventory & shipping,Product release; Finished goods / shipping; Reports / QC charts; Database / schema,"Correct a shipment after it was created: add or remove units and lots, and correct the ship date, with finished-goods inventory following the change.","A shipment was entered with 17 IBCs when 18 left the building. A shipment's lines could not be changed once it was created, so it could only be cancelled and entered again. Requested by N. Wrana directly in Claude Code on 2026-12-22 and built before a KW number existed; this item was recorded afterwards for tracking.",,N. Wrana,P1,,Direct,"1) Units and lots can be added to or removed from a shipment after it was created.
 2) Finished-goods inventory reflects the change in the same step.
 3) The ship date can be corrected to match the shipping invoice, and inventory counts as having left on that date.
 4) Every correction needs a reason and is recorded with who, when and the values before and after.",Released,N. Wrana,"Built from a direct request before a KW number existed. Released 2026-12-22 (PR 164, commit dce887e): merged to main; live confirmed by N. Wrana. Also changed: the Ending Balance Report counts finished goods from the ship date, and units returned from a released run whose lab results no longer pass come back on Hold. QM-001 entries C76 and C77 wait for the Quality Manager's decision.",Y,164,2026-12-22,N. Wrana,2026-12-22,C76; C77,2026-12-22,Claude Code,"Record / control changed - a shipment can be corrected after it is created, with a reason, by a Production or Quality Manager"
+KW-115,Admin,Users; all pages,Security & hardening,Admin / users; Whole app,"Add a View only user: a person who can look at data and print reports but cannot make any changes.
+a) An administrator can make a user View only in Admin > Users (new or existing user). The change is logged like the other permission changes.
+b) A View only user can open every page an ordinary user can see, search and filter, open documents, and print or export reports, PDFs (including the Certificate of Analysis and the production summary), spreadsheets and labels.
+c) A View only user cannot add, edit, sign, upload or delete anything. The server refuses every change, not only the screen. Buttons and forms that make changes are hidden or read-only.
+d) Exceptions: sign in and out, change their own password, and choose their own light or dark theme.
+e) View only cannot be combined with administrator, Production Manager, Quality Manager or Production Log Amender.","Requested by N. Wrana 2026-12-22. Today the lowest level of access is an ordinary user with no special permissions, who can still enter data (check in totes, fill in production runs, receive and adjust stock).
+Must not change: the access of any existing user. Pages and logs that only administrators can see stay hidden from a View only user.
+Assumptions: printing a label is allowed, but saving label settings is a change and is refused. Background requests that change no record (download links, activity, who is online) keep working. A new kind of change added later should be refused for View only users by default.
+QM-001: the user roles table (2.2.2 User Roles and Permissions) will probably need a new row.",Direct request 2026-12-22,N. Wrana,P2,"QC (ISO 9001, SQF)",Plan mode,"1. An administrator can set and remove View only in Admin > Users, and each change is in the permission log.
+2. Automated tests show that every type of change is refused by the server for a View only user, with a plain message, and nothing is saved. Only the exceptions in d) work.
+3. A View only user can open every page an ordinary user can, and can print or export reports, PDFs, spreadsheets and labels.
+4. No button that makes a change is offered to a View only user on any page.
+5. View only together with administrator, Production Manager, Quality Manager or Production Log Amender is refused.
+6. Existing users have the same access after the upgrade as before.",Not started,N. Wrana,,,,,,,,2026-12-22,Claude Code (inbox),
+KW-116,System,Staging: test user,Process & tooling,Admin / users; Records archive / backups,"Create a test user on the staging server only, with no permissions, to test changes that affect users with permissions.
+a) The account is called ""Test User (staging)"". It is an ordinary user with every permission off: not an administrator, Production Manager, Quality Manager or Production Log Amender. It signs in with the normal staging password.
+b) A staging restore replaces all users with those from live, so the account is created again after each restore, with its permissions off.
+c) An administrator can turn permissions on and off for it in Admin > Users to test each one.
+d) The live server never creates it.","Requested by N. Wrana 2026-12-22. Permission changes need testing from an account without permissions; staging holds a copy of the live users only.
+Assumption: ""no permissions"" means an ordinary user with every special permission off, who can still do ordinary data entry. It does not depend on the View only user request filed the same day; once that is built, this account can also be set to View only.
+Must not change: live users, and the reset of every password to the staging password after a restore. The staging password is never written in the code or the documents. The sign-in address must not be a real person's email address.
+Update docs/staging.md with how to use the account. QM-001: no impact expected (staging only).",Direct request 2026-12-22,N. Wrana,P2,Eng / QC,Direct,"1. On staging, ""Test User (staging)"" can sign in with the staging password and has every permission off.
+2. After a staging restore the account exists again, once only, with every permission off.
+3. An administrator can turn each permission on and off for it in Admin > Users, and the change takes effect.
+4. An automated test shows that a live (production) server never creates the account, on a new or an existing database.
+5. docs/staging.md explains the account and how to use it.",Not started,N. Wrana,,,,,,,,2026-12-22,Claude Code (inbox),

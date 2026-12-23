@@ -57,11 +57,11 @@ def rows(rep, key):
     labels = [c["label"] for c in s["columns"]]
     if "levels" not in s:
         return [dict(zip(labels, r)) for r in s["rows"]]
-    path, out = {}, []
+    path, out, names = {}, [], labels.index("Status")
     for level, r in zip(s["levels"], s["rows"]):
-        path[level] = r[level] or path[level]
+        path.update((i, r[i]) for i in range(names) if r[i])
         if level == s["depth"]:
-            out.append(dict(zip(labels, r), **{labels[i]: path[i] for i in range(level + 1)}))
+            out.append(dict(zip(labels, r), **{labels[i]: path[i] for i in range(names)}))
     return out
 
 
@@ -165,7 +165,7 @@ def test_groups_add_up_to_the_totals_and_every_number_has_its_text(admin):
             assert sum(r[label] or 0 for r in rows(rep, key)) == pytest.approx(total(rep, key, label))
     for s in rep["sections"]:
         assert [len(t) for t in s["text"]] == [len(s["columns"])] * len(s["rows"])
-    groups = [tuple(r[k] for k in ("Species", "Location", "Site", "Status")) for r in rows(rep, "feedstock")]
+    groups = [tuple(r[k] for k in ("Harvest year", "Species", "Farm", "Location", "Status")) for r in rows(rep, "feedstock")]
     assert len(groups) == len(set(groups))
 
 
@@ -180,7 +180,7 @@ def test_each_group_has_its_own_column_with_subtotals_and_a_name_is_written_once
 
 def test_the_columns_of_the_two_grouped_sections(admin):
     rep = report(admin)
-    assert [c["label"] for c in section(rep, "feedstock")["columns"]] == ["Species", "Location", "Site", "Status", "Totes", "Weight (kg)"]
+    assert [c["label"] for c in section(rep, "feedstock")["columns"]] == ["Harvest year", "Species", "Farm", "Location", "Status", "Totes", "Weight (kg)"]
     assert [c["label"] for c in section(rep, "finishedGoods")["columns"]] == ["SKU", "Location", "Status", "Units", "Litres"]
 
 
@@ -499,10 +499,10 @@ def test_the_status_filter_counts_only_the_ticked_statuses_on_screen_and_in_ever
     tote = lambda q: admin.get(URL + "?" + q).json
     seen = {}
     for status in ("in_stock", "wip", "hold"):
-        seen[status] = section(tote("toteStatus=" + status), "feedstock")["total"][4]
-    assert seen["hold"] >= 2 and sum(seen.values()) == section(whole, "feedstock")["total"][4]
+        seen[status] = section(tote("toteStatus=" + status), "feedstock")["total"][5]
+    assert seen["hold"] >= 2 and sum(seen.values()) == section(whole, "feedstock")["total"][5]
     both = tote("toteStatus=wip,hold")
-    assert section(both, "feedstock")["total"][4] == seen["wip"] + seen["hold"]
+    assert section(both, "feedstock")["total"][5] == seen["wip"] + seen["hold"]
     assert section(both, "feedstock")["total"][0] == "Total (filtered)" and "only status WIP, Hold" in section(both, "feedstock")["notes"][0]
     assert both["tiles"][0]["sub"].endswith("filtered") and "filtered" not in both["tiles"][3]["sub"]
     assert section(both, "finishedGoods") == section(whole, "finishedGoods") and section(both, "packaging") == section(whole, "packaging")          # the other sections do not change

@@ -15,13 +15,13 @@ def block(start, length=2600):
 
 
 def test_1_a_filter_box_keeps_focus_and_caret_when_the_table_is_redrawn():
-    draw = block("function drawStab() {", 9000)
+    draw = block("function drawStab() {", 16000)
     assert "'data-key': c.key" in draw                                                                      # the filter input can be found again after the redraw
     assert "typing.tagName === 'INPUT'" in draw and "typing.selectionStart" in draw
     assert "host.querySelector('input[data-key=\"' + keepFocus.key + '\"]')" in draw
     assert "inp.focus({ preventScroll: true })" in draw and "inp.setSelectionRange(keepFocus.from, keepFocus.to)" in draw
     # ... and the table keeps its sideways / vertical position through the redraw
-    assert "wrapEl.scrollLeft = keepScroll.l; wrapEl.scrollTop = keepScroll.t;" in draw
+    assert "toteTable(rows, true, keepScroll)" in draw and "wrapEl.scrollLeft = at.l; wrapEl.scrollTop = at.t;" in draw
     # the remembering happens BEFORE the host is emptied
     assert draw.index("const typing = document.activeElement") < draw.index("host.innerHTML = '';")
 

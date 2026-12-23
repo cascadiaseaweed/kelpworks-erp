@@ -120,6 +120,11 @@ const siteFilterNames = codesInUse => {
   return (State.ref?.sites || []).filter(s => s.code !== 'MIX' && (s.active !== false || inUse.has(s.code))).sort((a, b) => a.name.localeCompare(b.name)).map(s => s.name);
 };
 const siteName = c => { const s = (State.ref?.sites || []).find(x => x.code === c); return s ? s.name : (c || '—'); };
+// KW-113: a tote's harvest year is read from its harvest date, never typed; a tote's site is shown with it ("2026 James Island"). Printed labels keep the site alone.
+const NO_HARVEST_YEAR = 'Year not recorded';
+const harvestYear = t => { const m = /^(\d{4})-\d{2}-\d{2}/.exec((t && t.harvestDate) || ''); return m ? m[1] : NO_HARVEST_YEAR; };
+const yearSite = t => harvestYear(t) + ' ' + siteName(t.site);
+const newestYearFirst = (a, b) => (a === NO_HARVEST_YEAR) - (b === NO_HARVEST_YEAR) || b.localeCompare(a);
 function toast(msg, isErr) {
   const t = el('div', { class: 'summary-line', style: 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:99;box-shadow:var(--shadow);' + (isErr ? 'background:#fbe3df;color:#c0392b' : 'background:#e2f3ef;color:#15564F') }, msg);
   document.body.append(t); setTimeout(() => t.remove(), 3200);
@@ -464,8 +469,9 @@ const STAB_COLUMNS = [
   { key: 'lot', label: 'Lot number', value: t => t.lot,
     cell: t => el('span', {}, t.lot, el('button', { type: 'button', class: 'stab-info-btn', title: 'Feedstock details',
       onclick: e => { e.stopPropagation(); showToteDetails(t); } }, 'ⓘ')) },
+  { key: 'harvestYear', label: 'Harvest year', value: t => harvestYear(t), center: true, options: () => [...new Set(stabCache.map(harvestYear))].sort(newestYearFirst), cell: t => harvestYear(t) },
   { key: 'site', label: 'Site', value: t => siteName(t.site), options: () => siteFilterNames(stabCache.map(t => t.site)),
-    cell: t => siteName(t.site) },
+    cell: t => yearSite(t) },
   { key: 'species', label: 'Species', value: t => speciesName(t.species),
     options: () => [...new Set((State.ref.species || []).map(s => s.common || s.name))], cell: t => speciesName(t.species) },
   { key: 'grind', label: 'Grind', value: t => t.grind || 'Coarse', options: () => ['Coarse', 'Fine', 'Whole'],
@@ -490,10 +496,43 @@ const STAB_COLUMNS = [
 // Which columns are shown is a per-browser preference. Stabilization method, Received date, Avg harvest kg and Last updated
 // start hidden (they live in each row's ⓘ details window) and can be switched on from "Columns".
 const STAB_COLS_KEY = 'kelp.stabCols';
+const STAB_YEAR_KEY = 'kelp.stabCols.harvestYear';        // KW-113: a choice saved before the Harvest year column existed gets it once; un-ticking it afterwards is kept
+// The Columns window lists the columns under these headings; a column named in none of them is listed under "Other".
+const STAB_COL_GROUPS = [['Tote', ['lot', 'harvestYear', 'site', 'species', 'grind']], ['Harvest and stabilization', ['harvestDate', 'receivedDate', 'stabMethod', 'stabWeeks', 'avgKg']],
+  ['Readings', ['ph', 'orp', 'tds', 'grade']], ['Location and status', ['location', 'status', 'lastUpdated']]];
+const STAB_VIEW_KEY = 'kelp.stabGrouped';                 // '0' = the plain list
 function loadStabCols() {
-  try { const saved = JSON.parse(localStorage.getItem(STAB_COLS_KEY)); if (Array.isArray(saved)) return new Set(saved); } catch (e) { /* default */ }
+  try {
+    const saved = JSON.parse(localStorage.getItem(STAB_COLS_KEY)), seen = localStorage.getItem(STAB_YEAR_KEY);
+    localStorage.setItem(STAB_YEAR_KEY, '1');
+    if (Array.isArray(saved)) {
+      if (!seen) { saved.push('harvestYear'); localStorage.setItem(STAB_COLS_KEY, JSON.stringify(saved)); }
+      return new Set(saved);
+    }
+  } catch (e) { /* default */ }
   return new Set(STAB_COLUMNS.filter(c => !c.hidden).map(c => c.key));
 }
+// KW-113: the one search box: every word must be in the lot number, harvest year, farm, species or location.
+function stabSearchHit(t, q) {
+  const text = [t.lot, yearSite(t), speciesName(t.species), t.location || ''].join(' ').toLowerCase();
+  return q.toLowerCase().split(/\s+/).every(w => text.includes(w));
+}
+// KW-113: harvest year (newest first) > species > farm. Each group: { path, level, name, totes, kids }; the totes keep the order they came in (the chosen sort).
+function stabGroups(rows) {
+  const build = (totes, level, path) => {
+    const by = new Map();
+    totes.forEach(t => { const k = [harvestYear(t), speciesName(t.species), yearSite(t)][level]; by.has(k) ? by.get(k).push(t) : by.set(k, [t]); });
+    return [...by.keys()].sort(level === 0 ? newestYearFirst : (a, b) => a.localeCompare(b)).map(name => {
+      const p = path.concat(name);
+      return { path: p.join(' | '), level, name, totes: by.get(name), kids: level < 2 ? build(by.get(name), level + 1, p) : null };
+    });
+  };
+  return build(rows, 0, []);
+}
+// A tote can be selected, moved, put on hold or written off only while it is In stock or on Hold; WIP belongs to a run or a batch, consumed / disposed is history.
+const toteSelectable = t => t.status === 'in_stock' || t.status === 'hold';
+// The kilograms shown above the table and on every group heading: the average harvest weights of the totes In stock.
+const kgInStock = totes => totes.filter(t => t.status === 'in_stock').reduce((a, t) => a + (t.avgWeightKg || 0), 0);
 // A tote's grade, from the administrator's grading rules (Admin > Feedstock grading); hover for the rule that decided it.
 function gradeBadge(t) {
   const g = t.grade || '—';
@@ -516,7 +555,7 @@ async function showGradeHistory(t) {
 }
 function showToteDetails(t) {
   const rows = [
-    ['Lot number', mono(t.lot)], ['Site', siteName(t.site)], ['Species', speciesName(t.species)],
+    ['Lot number', mono(t.lot)], ['Harvest year', harvestYear(t)], ['Site', yearSite(t)], ['Species', speciesName(t.species)],
     ['Grind', t.grind || 'Coarse'], ['Stabilization method', t.stabilizationMethod || '—'],
     ['Storage unit', t.storageUnit || '—'], ['Average harvest weight', t.avgWeightKg != null ? fmt(t.avgWeightKg, 1) + ' kg' : '—'],
     ['Volume', t.volumeL != null ? fmt(t.volumeL, 0) + ' L' : '—'],
@@ -530,7 +569,7 @@ function showToteDetails(t) {
     ['Solids', t.solidsPct != null ? fmt(t.solidsPct, 2) + ' %' : '—'],
     ['Location', t.location || '—'], ['Status', badge(t.status, statusLabel(t.status))],
     ['Last updated', t.lastUpdated ? fmtWhen(t.lastUpdated) : '—'], ['Notes', t.notes || '—']];
-  if (t.batchLot) rows.splice(4, 0, ['Pre-processing batch', mono(t.batchLot)]);
+  if (t.batchLot) rows.splice(5, 0, ['Pre-processing batch', mono(t.batchLot)]);
   const body = el('div', {}, table(['Field', 'Value'], rows));
   body.append(el('div', { style: 'margin-top:10px' }, el('button', { class: 'secondary', onclick: () => showGradeHistory(t) }, 'Grade history')));
   if (t.grind === 'Fine' || (t.status === 'consumed' && !t.runId))
@@ -546,37 +585,75 @@ async function pageStabilized(v) {
   const r = await api('GET', '/totes');
   stabCache = r.totes;
   const countEl = el('span', { class: 'muted' });
-  const bar = el('div', { class: 'toolbar' }, countEl);
+  const searchInp = el('input', { type: 'search', class: 'stab-search', placeholder: 'Search lot, year, farm, species, location…', 'aria-label': 'Search feedstock' });
+  const viewSwitch = el('div', { class: 'prod-switch', role: 'group', 'aria-label': 'Table view' });          // the look of Production's In progress / Finalized switch
+  const bar = el('div', { class: 'toolbar' }, searchInp, countEl);
   const bulkBar = el('div', { class: 'bulkbar hidden' });
   const host = el('div', {});
-  v.append(bar, bulkBar, host);
+  v.append(viewSwitch, bar, bulkBar, host);
   const selected = new Set();
   // Consumed and disposed totes are hidden by default (their status is un-ticked); tick them in the Status filter to include them.
   // KW-105: the view (filters, sort, scroll) is kept in State.stabView, so a save -- which redraws the whole page -- keeps it; choosing the tab again clears it (selectTab).
-  const view = State.stabView || (State.stabView = { filters: { status: Object.entries(STATUS_LABELS).filter(([k]) => k !== 'consumed' && k !== 'disposed').map(([, label]) => label) },
-    sortKey: null, sortDir: 1, tableTop: 0, tableLeft: 0, pageY: null });
+  const usualStatus = Object.entries(STATUS_LABELS).filter(([k]) => k !== 'consumed' && k !== 'disposed').map(([, label]) => label);
+  const view = State.stabView || (State.stabView = { filters: { status: usualStatus.slice() },
+    sortKey: null, sortDir: 1, tableTop: 0, tableLeft: 0, pageY: null, search: '', toggled: {}, narrowToggled: {}, narrowedBy: '', cardScroll: {} });
   const filters = view.filters;
   let sortKey = view.sortKey, sortDir = view.sortDir;
   let visibleSelectable = [];
   let shownCols = loadStabCols();
   const cols = () => STAB_COLUMNS.filter(c => shownCols.has(c.key));
   // "Columns" chooser: tick the columns to show (saved in this browser).
+  const colBoxes = [];
+  const saveCols = () => { try { localStorage.setItem(STAB_COLS_KEY, JSON.stringify([...shownCols])); } catch (e) { /* ignore */ } drawStab(); };
+  const setCols = keys => {
+    shownCols = new Set(keys);
+    if (!shownCols.has(sortKey)) sortKey = null;
+    Object.keys(filters).forEach(k => { if (!shownCols.has(k)) delete filters[k]; });
+    colBoxes.forEach(([k, cb]) => { cb.checked = shownCols.has(k); });
+    saveCols();
+  };
+  const placedCols = STAB_COL_GROUPS.flatMap(g => g[1]), otherCols = STAB_COLUMNS.filter(c => !placedCols.includes(c.key));
+  const colGroups = STAB_COL_GROUPS.map(([title, keys]) => [title, keys.map(k => STAB_COLUMNS.find(c => c.key === k)).filter(Boolean)]).concat(otherCols.length ? [['Other', otherCols]] : []);
   const colMenu = el('details', { class: 'col-menu' }, el('summary', {}, '⚙ Columns'),
-    el('div', { class: 'col-menu-panel' }, ...STAB_COLUMNS.map(c => {
+    el('div', { class: 'col-menu-panel cols-wide' }, el('div', { class: 'cols-head' }, el('b', {}, 'Columns to show'),
+      el('button', { type: 'button', class: 'ghost', onclick: () => setCols(STAB_COLUMNS.filter(c => !c.hidden).map(c => c.key)) }, 'Usual columns'),
+      el('button', { type: 'button', class: 'ghost', onclick: () => setCols(STAB_COLUMNS.map(c => c.key)) }, 'Show all')),
+    ...colGroups.map(([title, list]) => el('div', { class: 'cols-group' }, el('div', { class: 'cols-title' }, title), ...list.map(c => {
       const cb = el('input', { type: 'checkbox', disabled: c.key === 'lot' ? 'disabled' : null });
       cb.checked = shownCols.has(c.key);
       cb.addEventListener('change', () => {
         cb.checked ? shownCols.add(c.key) : shownCols.delete(c.key);
         if (!shownCols.has(sortKey)) sortKey = null;
         delete filters[c.key];
-        try { localStorage.setItem(STAB_COLS_KEY, JSON.stringify([...shownCols])); } catch (e) { /* ignore */ }
-        drawStab();
+        saveCols();
       });
-      return el('label', {}, cb, ' ' + c.label);
-    })));
-  bar.append(colMenu);
+      colBoxes.push([c.key, cb]);
+      return el('label', {}, cb, el('span', {}, c.label));
+    }))), el('div', { class: 'cols-note' }, 'In Grouped, the headings already show the year, site and species, so those three columns show only in the Plain list.')));
+  // Always there (greyed out while there is nothing to clear), so the page does not shift when a filter is chosen; it also clears the search box
+  const clearBtn = el('button', { type: 'button', class: 'secondary stab-clear', onclick: () => {
+    Object.keys(filters).forEach(k => delete filters[k]);
+    filters.status = usualStatus.slice(); view.search = searchInp.value = ''; closeMultiFilter(); drawStab();
+  } }, 'Clear filters');
+  bar.append(clearBtn, colMenu);
+  searchInp.value = view.search;
+  searchInp.addEventListener('input', () => { view.search = searchInp.value; drawStab(); });
+  let grouped = true;
+  try { grouped = localStorage.getItem(STAB_VIEW_KEY) !== '0'; } catch (e) { /* default */ }
+  const viewButtons = [[true, 'Grouped'], [false, 'Plain list']].map(([on, label]) => {
+    const b = el('button', { type: 'button', class: 'prod-tab', onclick: () => {
+      grouped = on;
+      if (on) STAB_COLUMNS.filter(c => !c.options).forEach(c => delete filters[c.key]);          // the typed column filters exist only in the plain list: never leave one filtering unseen
+      try { localStorage.setItem(STAB_VIEW_KEY, on ? '1' : '0'); } catch (e) { /* ignore */ }
+      drawStab();
+    } }, label);
+    viewSwitch.append(b);
+    return [on, b];
+  });
+  let checkSyncs = [];                                   // sets every box on the page (totes, cards, select all) from what is selected
 
   function updateBulk() {
+    checkSyncs.forEach(sync => sync());
     const n = selected.size;
     bulkBar.classList.toggle('hidden', n === 0);
     bulkBar.innerHTML = '';
@@ -588,7 +665,7 @@ async function pageStabilized(v) {
       el('button', { onclick: () => holdTotes(stabCache.filter(t => selected.has(t.id)), false) }, 'Release from hold'),
       el('button', { onclick: () => bulkSetTotes([...selected]) }, 'Set values for selected'),
       el('button', { class: 'danger', onclick: () => disposeSimple('tote', [...selected], 'tote') }, 'Dispose / write off'),
-      el('button', { class: 'secondary', onclick: () => { selected.clear(); drawStab(); } }, 'Clear'));
+      el('button', { class: 'secondary', onclick: () => { selected.clear(); updateBulk(); } }, 'Clear'));
   }
   // Multi-select dropdown filters. The panel lives on <body> (position: fixed) so the scrolling table can't clip it, and
   // stays open while boxes are ticked even though every change redraws the table (placeMultiFilter re-anchors it).
@@ -636,7 +713,9 @@ async function pageStabilized(v) {
   }
   function drawStab() {
     view.sortKey = sortKey; view.sortDir = sortDir;
-    let rows = stabCache.filter(t => cols().every(c => {
+    viewButtons.forEach(([on, b]) => { b.classList.toggle('active', on === grouped); b.setAttribute('aria-pressed', String(on === grouped)); });
+    const q = view.search.trim();
+    let rows = stabCache.filter(t => (!q || stabSearchHit(t, q)) && cols().every(c => {
       if (c.options) {      // dropdown filters are multi-select: a row matches if its value is any of the ticked ones
         const sel = filters[c.key];
         return !sel || !sel.length || sel.includes(String(c.value(t) ?? ''));
@@ -655,24 +734,43 @@ async function pageStabilized(v) {
     }
     // Totes on hold are still selectable (for moving/releasing/disposing) —
     // only consumed/disposed items drop out of bulk actions.
-    visibleSelectable = rows.filter(t => t.status === 'in_stock' || t.status === 'hold');
+    visibleSelectable = rows.filter(toteSelectable);
     [...selected].forEach(id => { if (!visibleSelectable.some(t => t.id === id)) selected.delete(id); });
-    const kgInStock = rows.filter(x => x.status === 'in_stock').reduce((a, b) => a + (b.avgWeightKg || 0), 0);
-    countEl.textContent = rows.length + ' totes shown · ' + fmt(kgInStock, 0) + ' kg in stock';
+    countEl.textContent = rows.length + ' totes shown · ' + fmt(kgInStock(rows), 0) + ' kg in stock';
     // KW-105: the whole table is rebuilt on every keystroke, so remember the filter box being typed in (and its caret) and where the table was scrolled, and put both back
     const typing = document.activeElement, keepFocus = typing && typing.tagName === 'INPUT' && typing.dataset && typing.dataset.key && host.contains(typing)
       ? { key: typing.dataset.key, from: typing.selectionStart, to: typing.selectionEnd } : null;
     const oldWrap = host.querySelector('.tablewrap'), keepScroll = oldWrap ? { l: oldWrap.scrollLeft, t: oldWrap.scrollTop } : { l: view.tableLeft, t: view.tableTop };
+    const pageY = window.scrollY;
     host.innerHTML = '';
-
-    const allCb = el('input', { type: 'checkbox', title: 'Select all shown', onchange: () => {
-      visibleSelectable.forEach(t => allCb.checked ? selected.add(t.id) : selected.delete(t.id));
-      drawStab();
-    } });
-    allCb.checked = visibleSelectable.length > 0 && visibleSelectable.every(t => selected.has(t.id));
-
-    const headRow = el('tr', {}, el('th', { class: 'checkcol' }, allCb),
-      ...cols().map(c => {
+    checkSyncs = [];
+    // one box for a set of totes: ticked = every one that can be selected is, a dash = some are, greyed out = none can be
+    const setBox = (totes, what) => {
+      const can = totes.filter(toteSelectable);
+      const cb = el('input', { type: 'checkbox', class: 'rowcheck', 'aria-label': 'Select ' + what, disabled: can.length ? null : 'disabled',
+        title: can.length ? 'Select ' + what + (can.length < totes.length ? ' (' + (totes.length - can.length) + ' in use or used up cannot be selected)' : '') : 'None of these totes can be selected' });
+      cb.addEventListener('change', () => { can.forEach(t => cb.checked ? selected.add(t.id) : selected.delete(t.id)); updateBulk(); });
+      const sync = () => { const n = can.filter(t => selected.has(t.id)).length; cb.checked = n > 0 && n === can.length; cb.indeterminate = n > 0 && n < can.length; };
+      sync(); checkSyncs.push(sync);
+      return cb;
+    };
+    const filterButton = (c, prefix) => {
+      const chosen = filters[c.key] || [];
+      return el('button', { type: 'button', class: 'ms-filter' + (chosen.length ? ' active' : ''), 'data-key': c.key,
+        title: chosen.length ? chosen.join(', ') : 'Filter (pick one or more)',
+        onclick: e => { e.stopPropagation(); openMultiFilter(c); } },
+        el('span', {}, prefix + (() => {
+          if (!chosen.length) return 'All';
+          if (chosen.length <= 2) return chosen.join(', ');
+          const left = c.options().filter(o => !chosen.includes(o));
+          return left.length && left.length <= 2 ? 'All except ' + left.join(', ') : chosen.length + ' selected';
+        })()), el('span', { class: 'ms-caret' }, '▾'));
+    };
+    // The table of totes: the whole plain list (with its filter row), or the totes of one card
+    const toteTable = (totes, withFilters, scroll) => {
+    const tcols = cols().filter(c => withFilters || !['harvestYear', 'site', 'species'].includes(c.key));          // a card's line and its headings already say the year, farm and species
+    const headRow = el('tr', {}, el('th', { class: 'checkcol' }, setBox(totes, withFilters ? 'every tote shown' : 'every tote in this group')),
+      ...tcols.map(c => {
         const arrow = sortKey === c.key ? (sortDir === 1 ? ' ▲' : ' ▼') : '';
         return el('th', {
           class: (c.center ? 'ctr ' : (c.numeric ? 'num ' : '')) + 'sortable', title: 'Click to sort',
@@ -681,19 +779,10 @@ async function pageStabilized(v) {
       }), el('th', { class: 'actions-head' }, 'Actions'));
 
     const filterRow = el('tr', { class: 'filter-row' }, el('th', {}, ''),
-      ...cols().map(c => {
+      ...tcols.map(c => {
         const cell = el('th', {});
         if (c.options) {
-          const chosen = filters[c.key] || [];
-          cell.append(el('button', { type: 'button', class: 'ms-filter' + (chosen.length ? ' active' : ''), 'data-key': c.key,
-            title: chosen.length ? chosen.join(', ') : 'Filter (pick one or more)',
-            onclick: e => { e.stopPropagation(); openMultiFilter(c); } },
-            el('span', {}, (() => {
-              if (!chosen.length) return 'All';
-              if (chosen.length <= 2) return chosen.join(', ');
-              const left = c.options().filter(o => !chosen.includes(o));
-              return left.length && left.length <= 2 ? 'All except ' + left.join(', ') : chosen.length + ' selected';
-            })()), el('span', { class: 'ms-caret' }, '▾')));
+          cell.append(filterButton(c, ''));
         } else {
           const inp = el('input', { placeholder: 'Filter…', value: filters[c.key] || '', 'data-key': c.key });
           inp.addEventListener('input', () => { filters[c.key] = inp.value; drawStab(); });
@@ -703,17 +792,18 @@ async function pageStabilized(v) {
       }), el('th', {}));
 
     const tbody = el('tbody', {});
-    if (!rows.length) tbody.append(el('tr', {}, el('td', { colspan: cols().length + 2, class: 'empty' }, 'No totes match.')));
-    rows.forEach(t => {
-      const movable = t.status === 'in_stock' || t.status === 'hold';
+    if (!totes.length) tbody.append(el('tr', {}, el('td', { colspan: tcols.length + 2, class: 'empty' }, 'No totes match.')));
+    totes.forEach(t => {
+      const movable = toteSelectable(t), box = rowCheck(t, selected, updateBulk);
+      if (movable) checkSyncs.push(() => { box.checked = selected.has(t.id); });
       tbody.append(el('tr', {
         class: 'clickable',
         title: 'Click for the full Feedstock Stability log',
         onclick: e => { if (!e.target.closest('.checkcol, .row-actions')) showHistory(t); }
       },
-        el('td', { class: 'checkcol' }, rowCheck(t, selected, updateBulk)),
-        ...cols().map(c => el('td', { class: c.key === 'lot' ? 'mono' : (c.center ? 'ctr' : (c.numeric ? 'num' : '')) }, c.cell(t))),
-        el('td', {}, presenceBadge('tote:' + t.id), rowActions([
+        el('td', { class: 'checkcol' }, box),
+        ...tcols.map(c => el('td', { class: c.key === 'lot' ? 'mono' : (c.center ? 'ctr' : (c.numeric ? 'num' : '')) }, c.cell(t))),
+        el('td', {}, presenceBadge('tote:' + t.id), rowMenu(t.lot, [
           movable ? ['Move', () => moveTote(t)] : null,
           t.status === 'in_stock' ? ['Put on hold', () => holdTotes([t], true)] : null,           // KW-108: hold is a status, the tote stays where it is
           t.status === 'hold' ? ['Release from hold', () => holdTotes([t], false)] : null,
@@ -725,20 +815,78 @@ async function pageStabilized(v) {
           t.status === 'wip' && State.user && State.user.role === 'admin' ? ['Free tote…', () => freeTote(t), 'danger'] : null
         ]))));
     });
-
     const wrapEl = el('div', { class: 'tablewrap sticky-actions' },
-      el('table', {}, el('thead', {}, headRow, filterRow), tbody));
-    host.append(wrapEl);
-    wrapEl.scrollLeft = keepScroll.l; wrapEl.scrollTop = keepScroll.t;
-    wrapEl.addEventListener('scroll', () => { view.tableLeft = wrapEl.scrollLeft; view.tableTop = wrapEl.scrollTop; }, { passive: true });
+      el('table', {}, el('thead', {}, headRow, withFilters ? filterRow : null), tbody));
+    wrapEl.addEventListener('scroll', () => { scroll.l = wrapEl.scrollLeft; scroll.t = wrapEl.scrollTop; if (withFilters) { view.tableLeft = scroll.l; view.tableTop = scroll.t; } }, { passive: true });
+    wrapEl.kwPlaced = () => {            // once it is on the page: back where it was scrolled
+      const at = { l: scroll.l, t: scroll.t };
+      wrapEl.scrollLeft = at.l; wrapEl.scrollTop = at.t;
+      // the filter row freezes directly under the column headings: offset it by the heading row's height
+      const pinFilters = () => wrapEl.style.setProperty('--stab-head-h', headRow.getBoundingClientRect().height + 'px');
+      pinFilters();
+      if (window.ResizeObserver) new ResizeObserver(pinFilters).observe(headRow);
+    };
+    return wrapEl;
+    };
+    // KW-113: farm cards start closed; a search or a filter opens every card it leaves, and what is opened or closed by hand stays until the search or filter changes. The Status filter never opens or closes a card: ticking Consumed only adds totes
+    const usual = JSON.stringify([...usualStatus].sort());
+    const narrowed = Object.entries(filters).filter(([k, f]) => k !== 'status' && f && f.length);
+    const narrowedBy = q || narrowed.length ? JSON.stringify([q, narrowed]) : '';
+    if (narrowedBy !== view.narrowedBy) { view.narrowedBy = narrowedBy; view.narrowToggled = {}; }
+    const toggled = narrowedBy ? view.narrowToggled : view.toggled;
+    clearBtn.disabled = !narrowedBy && JSON.stringify([...(filters.status || [])].sort()) === usual;
+    const totals = totes => totes.length + (totes.length === 1 ? ' tote' : ' totes') + ' · ' + fmt(kgInStock(totes), 0) + ' kg in stock';
+    const placed = [];
+    // One farm of one species and year as a card, like a finalized production run: a line that opens to its totes (the table is built the first time it is opened)
+    const farmCard = g => {
+      const places = [...new Set(g.totes.map(t => t.location || '—'))].sort();
+      const counts = Object.entries(STATUS_LABELS).map(([k, label]) => [k, label, g.totes.filter(t => t.status === k).length]).filter(x => x[2]);
+      const card = el('details', { class: 'run-row stab-card', 'data-path': g.path },
+        el('summary', {}, el('span', { class: 'sc-check', onclick: e => { if (e.target.disabled || e.target.tagName !== 'INPUT') e.preventDefault(); } }, setBox(g.totes, 'every tote of ' + g.name)),
+          el('span', { class: 'rr-lot' }, g.name),
+          el('span', { class: 'rr-num' }, g.totes.length + (g.totes.length === 1 ? ' tote' : ' totes')), el('span', { class: 'rr-num sc-kg' }, fmt(kgInStock(g.totes), 0) + ' kg in stock'),
+          el('span', { class: 'rr-sku muted', title: places.join(', ') }, places.length > 2 ? places.length + ' locations' : places.join(', ')),
+          el('span', { class: 'rr-flags' }, ...counts.map(([k, label, n]) => badge(k, n + ' ' + label)))));
+      const body = el('div', { class: 'rr-body' });
+      card.append(body);
+      const build = () => {
+        if (body.firstChild) return null;
+        const wrap = toteTable(g.totes, false, view.cardScroll[g.path] || (view.cardScroll[g.path] = { l: 0, t: 0 }));
+        body.append(wrap);
+        return wrap;
+      };
+      const usualOpen = !!narrowedBy, open = usualOpen !== !!toggled[g.path];
+      if (open) { card.open = true; placed.push(build()); }
+      card.addEventListener('toggle', () => { toggled[g.path] = card.open !== usualOpen; syncFold(); if (card.open) { const w = build(); if (w) w.kwPlaced(); } });
+      return card;
+    };
+    // One button: "Collapse all" while any card is open, else "Expand all" (each card's own toggle listener remembers its state and calls syncFold)
+    const allCards = () => [...host.querySelectorAll('.stab-card')];
+    const foldBtn = el('button', { type: 'button', class: 'ghost sc-fold', onclick: () => { const open = !allCards().some(c => c.open); allCards().forEach(c => { c.open = open; }); syncFold(); } });
+    const syncFold = () => { foldBtn.textContent = allCards().some(c => c.open) ? 'Collapse all' : 'Expand all'; };
+    if (grouped) {
+      host.append(el('div', { class: 'viewbar stab-filters' }, el('label', { class: 'sc-all' }, setBox(rows, 'every tote shown'), ' Select all shown'),
+        foldBtn,
+        ...cols().filter(c => c.options).map(c => filterButton(c, c.label + ': '))));
+      if (!rows.length) host.append(el('div', { class: 'empty card' }, 'No totes match.'));
+      stabGroups(rows).forEach(year => {
+        host.append(el('h3', { class: 'month-head' }, year.name, el('span', { class: 'muted sc-total' }, totals(year.totes))));
+        year.kids.forEach(sp => {
+          host.append(el('div', { class: 'sc-species-head' }, el('b', {}, sp.name), el('span', { class: 'muted sc-total' }, totals(sp.totes))));
+          sp.kids.forEach(g => host.append(farmCard(g)));
+        });
+      });
+    } else {
+      const wrap = toteTable(rows, true, keepScroll);
+      host.append(wrap); placed.push(wrap);
+    }
+    syncFold();
+    placed.forEach(w => w.kwPlaced());
+    if (window.scrollY !== pageY) window.scrollTo(0, pageY);
     if (keepFocus) {
       const inp = host.querySelector('input[data-key="' + keepFocus.key + '"]');
       if (inp) { inp.focus({ preventScroll: true }); try { inp.setSelectionRange(keepFocus.from, keepFocus.to); } catch (e) { /* not a text box */ } }
     }
-    // the filter row freezes directly under the column headings: offset it by the heading row's height
-    const pinFilters = () => wrapEl.style.setProperty('--stab-head-h', headRow.getBoundingClientRect().height + 'px');
-    pinFilters();
-    if (window.ResizeObserver) new ResizeObserver(pinFilters).observe(headRow);
     updateBulk();
     placeMultiFilter();
   }
@@ -747,6 +895,7 @@ async function pageStabilized(v) {
 }
 function rowCheck(item, selected, onChange) {
   if (item.status === 'consumed' || item.status === 'sold' || item.status === 'disposed') return '';
+  if (item.status === 'wip') return el('input', { type: 'checkbox', class: 'rowcheck', disabled: 'disabled', title: 'In use by a production run or a pre-processing batch, so it cannot be selected' });
   const cb = el('input', {
     type: 'checkbox', class: 'rowcheck',
     // Stops a checkbox click from also firing the row's own onclick (e.g. a
@@ -4735,7 +4884,7 @@ async function openRun(draftSummary, opts) {
       sl('Ksorbate (w/v)', s.ksorbateTarget != null ? (s.ksorbateTarget * 100).toFixed(2) + '%' : '—'),
       sl('Nabenzoate (w/v)', s.nabenzoateTarget != null ? (s.nabenzoateTarget * 100).toFixed(2) + '%' : '—'));
   }
-  const generalFilterInp = el('input', { placeholder: 'Filter by lot, site, or location…' });
+  const generalFilterInp = el('input', { placeholder: 'Filter by lot, year, site, or location…' });
   generalFilterInp.addEventListener('input', () => filterTotes());
   const stabFilterSel = el('select', {}, ...['Citric acid', 'Fresh', ''].map(v =>
     el('option', { value: v }, v || 'All')));
@@ -4825,7 +4974,7 @@ async function openRun(draftSummary, opts) {
       if (t.status === 'wip') return false;
       return (!sp.length || sp.includes(t.species)) &&
         (!stabFilterSel.value || (t.stabilizationMethod || '') === stabFilterSel.value) &&
-        (!q || (t.lot + ' ' + siteName(t.site) + ' ' + (t.location || '')).toLowerCase().includes(q)) &&
+        (!q || (t.lot + ' ' + yearSite(t) + ' ' + (t.location || '')).toLowerCase().includes(q)) &&
         (!pickFilters.site || siteName(t.site) === pickFilters.site) &&
         (!pickFilters.grade || (t.grade || '') === pickFilters.grade) &&
         (!pickFilters.location || (t.location || '') === pickFilters.location);
@@ -4883,7 +5032,7 @@ async function openRun(draftSummary, opts) {
       // a historical run are not held to it
       const noWeight = !(t.avgWeightKg > 0) && !selected.has(t.id) && t.status !== 'wip' && !(draft && draft.historical);
       if (noWeight) { cb.disabled = true; cb.title = 'No average harvest weight is recorded for this tote. Record it in Feedstock Inventory (select the tote, Set values for selected) before adding it to a run.'; }
-      tb.append(el('tr', noWeight ? { class: 'no-harvest-weight', title: cb.title } : {}, el('td', { class: 'checkcol' }, cb), el('td', { class: 'mono' }, t.lot), el('td', {}, siteName(t.site)),
+      tb.append(el('tr', noWeight ? { class: 'no-harvest-weight', title: cb.title } : {}, el('td', { class: 'checkcol' }, cb), el('td', { class: 'mono' }, t.lot), el('td', {}, yearSite(t)),
         el('td', { class: 'num' }, noWeight ? el('span', { class: 'muted' }, 'not recorded') : fmt(t.avgWeightKg, 1)), el('td', {}, t.ph ?? '—'), el('td', {}, gradeBadge(t)), el('td', {}, t.location || '—')));
     }
     if (!rows.length) tb.append(el('tr', {}, el('td', { colspan: 7, class: 'empty' }, 'No in-stock totes match these filters.')));
@@ -4954,7 +5103,7 @@ async function openRun(draftSummary, opts) {
       const card = buildFeedstockCard({
         sopSpot: 'production.feedstock.characterization',
         markRequired: true,
-        label: t.lot + (t.site ? '  ·  ' + t.site : ''),
+        label: t.lot + (t.site ? '  ·  ' + yearSite(t) : ''),
         // (KW-103) the run's Average harvest weight starts from the tote's recorded average
         initial: feedstockState[t.id] && feedstockState[t.id].avgHarvestWeightKg != null ? feedstockState[t.id]
           : Object.assign({}, feedstockState[t.id], t.avgWeightKg > 0 ? { avgHarvestWeightKg: t.avgWeightKg } : {}),
@@ -5291,7 +5440,7 @@ async function openProcessLog(run, section) {
     feedstockHost.append(buildFeedstockCard({
       sopSpot: 'production.feedstock.characterization',
       markRequired: true,
-      label: inp.toteLot + (inp.site ? '  ·  ' + inp.site : ''),
+      label: inp.toteLot + (inp.site ? '  ·  ' + yearSite({ site: inp.site, harvestDate: (run.harvestDates || {})[inp.toteLotId] }) : ''),
       initial: Object.assign({}, inp, { surfacePhotoId: inp.surfacePhoto, striationPhotoId: inp.striationPhoto }),      // (the card reads the photo ids under these names: without this a saved photo never showed here)
       showAvgHarvest: true,                                                                                              // KW-103: corrected here under an amendment; a run finalized before shows it blank until a value is entered
       mode: 'completed',
@@ -8285,7 +8434,7 @@ function drawReport(host, rep) {
       const numeric = s.columns.map(c => c.kind !== 'text');
       const rows = s.text.map((r, ri) => r.map((t, i) => (numeric[i] && s.rows[ri][i] < 0 ? el('span', { class: 'report-neg' }, t) : t)));
       const tbl = s.available && rows.length ? table(s.columns.map(c => c.label), rows, numeric) : null;
-      if (tbl && s.levels) {                                        // nested groups, one column each (species > location > site > status, SKU > location > status): headings bold with subtotals
+      if (tbl && s.levels) {                                        // nested groups, one column each (harvest year > species > farm > location > status, SKU > location > status): headings bold with subtotals
         tbl.classList.add('report-tree');
         tbl.querySelectorAll('tbody tr').forEach((tr, i) => tr.classList.add('lvl-' + s.levels[i], s.levels[i] < s.depth ? 'report-head' : 'report-leaf'));
       }
@@ -8487,6 +8636,13 @@ const CALCULATIONS = [
     formula: 'Packaging and reagents: on hand at the end of the day = on hand now − Σ stock ledger lines entered after that day;  Total value = on hand × unit cost (120 × $45.00 = $5,400.00);  section total = Σ total values.  Feedstock weight = Σ average tote weights (In stock, WIP, Hold);  finished-goods litres = Σ units × litres per unit (Pending release, On hand, Hold).  Shown: kilograms, litres and total values rounded DOWN to the nearest 100 after adding up (19,083 L → 19,000), an amount under 100 as <100.',
     description: 'The inventory held at the end of a chosen day (midnight Pacific). A change counts from the day it was entered, except shipments: finished goods leave on the shipment’s ship date, even when the shipment or a correction of it was entered later. Totes, finished goods and unit costs come from a history KelpWorks keeps of every change, and it started on the day this report was released. For an earlier day feedstock and finished goods are a marked ESTIMATE: the first recorded picture, worked back with the received (or harvest), run, pre-processing, shipment and disposal dates, the unit changes, the release audit trail and the move and status logs (tote weights as on file when the history started). Packaging and reagents on such days use the unit cost on file when it started. An item with no unit cost is left out of the value, never counted as $0.',
     location: 'Reports → Ending Balance Report, and its Print, PDF, Excel and CSV',
+    settings: [],
+  },
+  {
+    title: 'Harvest year',
+    formula: 'Harvest year = the year of the Harvest date (2026-05-04 → 2026).  No harvest date → “Year not recorded”.',
+    description: 'Never typed or edited. It is shown in front of the site wherever a tote’s site appears (2026 James Island) and groups Feedstock Inventory and the feedstock section of the Ending Balance Report. A fine-grind blend carries the earliest harvest date of the totes it was made from, so it has that year. In Feedstock Inventory the kilograms on a group heading are the average harvest weights of its totes In stock, the same rule as the total above the table.',
+    location: 'Feedstock Inventory, tote details, feedstock cards and tote pick lists (production runs, Pre-Processing), Ending Balance Report',
     settings: [],
   },
   {
@@ -10001,7 +10157,7 @@ async function openPreprocBatch(id, section) {
   const pickHost = el('div', {}), pickedHost = el('div', {}), pickSummary = el('div', { class: 'summary-line' });
   let pickTotes = [];
   const pf = { q: '', species: '', site: '' };
-  const qInp = el('input', { placeholder: 'Search lot / location…' });
+  const qInp = el('input', { placeholder: 'Search lot / year / site / location…' });
   const spSel = el('select', {}, el('option', { value: '' }, 'All species'),
     ...(State.ref.species || []).filter(s => s.code !== 'MIX').map(s => el('option', { value: s.code }, s.common || s.name)));
   const siteSel = el('select', {}, el('option', { value: '' }, 'All sites'),
@@ -10015,7 +10171,7 @@ async function openPreprocBatch(id, section) {
   function drawPick() {
     const q = qInp.value.trim().toLowerCase();
     const rows = pickTotes.filter(t => (!spSel.value || t.species === spSel.value) && (!siteSel.value || t.site === siteSel.value) &&
-      (!q || (t.lot + ' ' + (t.location || '')).toLowerCase().includes(q)));
+      (!q || (t.lot + ' ' + yearSite(t) + ' ' + (t.location || '')).toLowerCase().includes(q)));
     [...picks].forEach(i => { if (!pickTotes.some(t => t.id === i)) picks.delete(i); });
     pickHost.innerHTML = '';
     const tb = el('tbody', {});
@@ -10023,7 +10179,7 @@ async function openPreprocBatch(id, section) {
     rows.forEach(t => {
       const cb = el('input', { type: 'checkbox', onchange: () => { cb.checked ? picks.add(t.id) : picks.delete(t.id); addBtn.textContent = 'Add selected (' + picks.size + ')'; } });
       cb.checked = picks.has(t.id);
-      tb.append(el('tr', {}, el('td', { class: 'checkcol' }, cb), el('td', { class: 'mono' }, t.lot), el('td', {}, siteName(t.site)),
+      tb.append(el('tr', {}, el('td', { class: 'checkcol' }, cb), el('td', { class: 'mono' }, t.lot), el('td', {}, yearSite(t)),
         el('td', {}, speciesName(t.species)), el('td', {}, t.harvestDate || '—'), el('td', { class: 'num' }, fmt(t.avgWeightKg, 1)),
         el('td', { class: 'num' }, t.ph != null ? fmt(t.ph, 2) : '—'), el('td', {}, t.location || '—')));
     });
@@ -10077,7 +10233,7 @@ async function openPreprocBatch(id, section) {
       });
       pickedHost.append(el('div', { class: 'card', style: 'margin:8px 0;padding:10px' },
         el('div', { style: 'display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap' },
-          el('div', {}, el('b', { class: 'mono' }, i.lot), el('div', { class: 'help' }, siteName(i.site) + ' · ' + speciesName(i.species) + ' · avg ' + fmt(i.avgWeightKg, 1) + ' kg')),
+          el('div', {}, el('b', { class: 'mono' }, i.lot), el('div', { class: 'help' }, yearSite(i) + ' · ' + speciesName(i.species) + ' · avg ' + fmt(i.avgWeightKg, 1) + ' kg')),
           field(reqLabel('Weight tote (kg)'), wInp), field('Volume tote (L)', vInp), rm), card));
     }
   }
@@ -10220,7 +10376,7 @@ function drawPreprocCompleted(v, B) {
     sl('Final solids (calc.)', opt(B.finalSolidsPct, 2, ' %')), sl('pH', fmt(B.measuredPh, 1) + ' (target ' + fmt(B.targetPh, 1) + ')'), sl('Citric acid', fmt(B.citricKg, 2) + ' kg')));
   v.append(el('h3', {}, 'Source totes (coarse or whole)'),
     table(['Lot', 'Site', 'Species', 'Harvest date', 'Weight tote (kg)', 'Volume tote (L)'],
-      B.inputs.map(i => [mono(i.lot), siteName(i.site), speciesName(i.species), i.harvestDate || '—', fmt(i.weightKg, 1), i.volumeL != null ? fmt(i.volumeL, 0) : '—']), [false, false, false, false, true, true]));
+      B.inputs.map(i => [mono(i.lot), yearSite(i), speciesName(i.species), i.harvestDate || '—', fmt(i.weightKg, 1), i.volumeL != null ? fmt(i.volumeL, 0) : '—']), [false, false, false, false, true, true]));
   v.append(el('div', { class: 'page-head', style: 'margin-top:14px' }, el('h3', {}, 'Fine-grind output IBCs'),
     el('div', { class: 'actions' }, el('button', { onclick: () => printLabels(B.outputs.map(o => blendLabel(o, sources))) }, '🖨 Print all labels'))));
   v.append(table(['Lot', 'Volume (L)', 'Weight (kg)', '% solids', 'pH', 'Location', 'Status', ''],
@@ -10239,7 +10395,7 @@ async function showPreprocTrace(t) {
       ? t.lot + ' is a fine-grind blend made in batch ' + b.batchLot + ' from these source totes:'
       : t.lot + ' was shredded in batch ' + b.batchLot + ' and now lives in these fine-grind lots:'),
     el('div', {}, el('b', {}, 'Source totes')),
-    table(['Lot', 'Site', 'Species', 'Harvest date', 'Weight (kg)'], b.inputs.map(i => [mono(i.lot), siteName(i.site), speciesName(i.species), i.harvestDate || '—', fmt(i.weightKg, 1)]), [false, false, false, false, true]),
+    table(['Lot', 'Site', 'Species', 'Harvest date', 'Weight (kg)'], b.inputs.map(i => [mono(i.lot), yearSite(i), speciesName(i.species), i.harvestDate || '—', fmt(i.weightKg, 1)]), [false, false, false, false, true]),
     el('div', { style: 'margin-top:8px' }, el('b', {}, 'Fine-grind lots')),
     table(['Lot', 'Volume (L)', 'Location', 'Status'], b.outputs.map(o => [mono(o.lot), fmt(o.volumeL, 0), o.location || '—', badge(o.status, statusLabel(o.status))]), [false, true, false, false]));
   modal('Traceability — ' + t.lot, body, async () => {}, 'Close', { noCancel: true, wide: true });
@@ -10421,6 +10577,47 @@ function wrapTextTable(wrap, nameCol, labCol, keep) {
 function mono(s) { return el('span', { class: 'mono' }, s); }
 function badge(cls, txt) { return el('span', { class: 'badge ' + cls }, txt); }
 function num(s) { return el('span', { class: 'num' }, s); }
+// One "Actions" button for a table row; the menu lists the same [label, handler, 'danger'?] items as rowActions, the red ones last. It is drawn on <body> at a fixed place (like the column filters), so a
+// scrolling table cannot cut it off; it closes on a choice, a press elsewhere, Escape, a scroll or a resize. One menu is open at a time.
+let rowMenuOpen = null;
+function closeRowMenu(refocus) {
+  if (!rowMenuOpen) return;
+  const { panel, btn, off } = rowMenuOpen;
+  rowMenuOpen = null; panel.remove(); off(); btn.setAttribute('aria-expanded', 'false');
+  if (refocus) btn.focus({ preventScroll: true });
+}
+function rowMenu(name, items) {
+  const all = items.filter(Boolean), list = [...all.filter(i => i[2] !== 'danger'), ...all.filter(i => i[2] === 'danger')];
+  const btn = el('button', { type: 'button', class: 'secondary row-menu-btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': 'Actions for ' + name, onclick: e => {
+    e.stopPropagation();
+    if (rowMenuOpen && rowMenuOpen.btn === btn) { closeRowMenu(); return; }
+    closeRowMenu();
+    const panel = el('div', { class: 'ms-panel row-menu', role: 'menu', 'aria-label': 'Actions for ' + name }, ...list.map(([label, fn, cls], i) => el('button', { type: 'button', role: 'menuitem',
+      class: 'more-item' + (cls === 'danger' ? ' danger-item' + (i && list[i - 1][2] !== 'danger' ? ' first' : '') : ''), onclick: ev => { ev.stopPropagation(); closeRowMenu(); return fn(ev); } }, label)));
+    document.body.append(panel);
+    const r = btn.getBoundingClientRect(), h = panel.offsetHeight, w = panel.offsetWidth;
+    panel.style.left = Math.max(4, Math.min(r.right - w, innerWidth - w - 4)) + 'px';
+    panel.style.top = (r.bottom + 2 + h > innerHeight ? Math.max(4, r.top - h - 2) : r.bottom + 2) + 'px';
+    const outside = ev => { if (!panel.contains(ev.target) && !btn.contains(ev.target)) closeRowMenu(); };
+    const moved = ev => { if (!panel.contains(ev.target)) closeRowMenu(); };
+    const key = ev => {
+      if (ev.key === 'Escape') { ev.stopPropagation(); closeRowMenu(true); return; }
+      if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+      ev.preventDefault();
+      const bs = [...panel.children], at = bs.indexOf(document.activeElement);
+      bs[(at + (ev.key === 'ArrowDown' ? 1 : -1) + bs.length) % bs.length].focus({ preventScroll: true });
+    };
+    document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', key, true);
+    window.addEventListener('scroll', moved, true); window.addEventListener('resize', moved);
+    rowMenuOpen = { panel, btn, off: () => {
+      document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', key, true);
+      window.removeEventListener('scroll', moved, true); window.removeEventListener('resize', moved);
+    } };
+    btn.setAttribute('aria-expanded', 'true');
+    panel.firstChild.focus({ preventScroll: true });
+  } }, 'Actions ▾');
+  return btn;
+}
 function rowActions(items) {
   return el('span', { class: 'row-actions' }, ...items.filter(Boolean).map(([label, fn, cls]) => el('button', {
     class: (cls || 'secondary') + ' ',
