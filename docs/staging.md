@@ -70,6 +70,7 @@ Staging has an account that the live site never has: **Test User (staging)**, si
 
 1. Sign in as the test user in a **private / incognito window**, so you stay signed in as yourself in the normal one. Check what a person without the permission sees, and that the change is refused where it should be.
 2. As yourself (an administrator), open Admin > Users and switch on one permission for the test user. Reload the test user's window and check again.
+   To see what a **View only** person sees, set the test user's Role to View only (untick the permissions first; it signs the test user out, so sign in again).
 3. Switch the permission off when you are done. What you set stays after a deploy or restart; **a restore switches everything off again**.
 
 The account is created when a staging server starts and after every restore. It needs `KELP_ERP_STAGING_PASSWORD` (8+ characters) to be set. If its password was changed, reset it in Admin > Users or do a restore.
