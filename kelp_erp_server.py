@@ -2654,6 +2654,7 @@ def init_db():
                 seed(conn)
                 migrate(conn)          # migrate() is idempotent: the steps that need the seeded reference data (SKU -> species links) now apply
             ensure_users(conn)
+            soft_step(conn, "staging test user", lambda: ensure_staging_test_user(conn))
             assign_item_numbers(conn)
             ensure_coa_specs(conn)
             ensure_requisition_contact(conn)
@@ -5973,6 +5974,24 @@ def ensure_users(conn):
             print("Created account %s with no usable password: set one under Admin > Users > Reset password." % email)
 
 
+STAGING_TEST_USER = ("Test User (staging)", "testuser@kelp.local")       # KW-116: not a real person's address
+
+
+def ensure_staging_test_user(conn, reset=False):
+    """KW-116: on a STAGING server only, one ordinary account with every permission off, to test changes that affect people with permissions. Created when it
+    is missing and otherwise left alone, so what an administrator switches on for a test survives a restart. reset=True (a restore) switches it all off again."""
+    if ENV_NAME != "staging" or len(STAGING_PASSWORD) < MIN_PASSWORD_LEN:
+        return
+    name, email = STAGING_TEST_USER
+    row = conn.execute("SELECT id FROM users WHERE email=?", (email,)).fetchone()
+    if not row:
+        conn.execute("INSERT INTO users (name,email,password_hash,role,must_change_password,active,created_at) VALUES (?,?,?,'user',0,1,?)",
+                     (name, email, hash_password(STAGING_PASSWORD), now_iso()))
+    elif reset:
+        conn.execute("UPDATE users SET name=?, password_hash=?, role='user', is_production_manager=0, is_quality_manager=0, can_amend_log=0,"
+                     " must_change_password=0, active=1, token_version=token_version+1 WHERE id=?", (name, hash_password(STAGING_PASSWORD), row["id"]))
+
+
 def seed(conn):
     """First-run seed: admin user + reference data and the stabilized tote lots
     extracted from the 202605 inventory workbook (seed.json)."""
@@ -8603,6 +8622,7 @@ def _safe_member(name):
 def scrub_for_staging(conn):
     """Make a restored copy of live data safe to test on: no live password works, and the copy knows it is a restore."""
     conn.execute("UPDATE users SET password_hash=?, must_change_password=0", (hash_password(STAGING_PASSWORD),))
+    ensure_staging_test_user(conn, reset=True)
     conn.execute("INSERT OR REPLACE INTO app_flags (key,value) VALUES ('staging_restored_at', ?)", (now_iso(),))
 
 
