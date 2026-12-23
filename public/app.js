@@ -4,8 +4,17 @@
 const TOKEN_KEY = 'kelp_erp_token';
 const State = { token: localStorage.getItem(TOKEN_KEY) || null, user: null, ref: null, tab: 'dashboard', env: { env: 'production', restoreEnabled: false } };
 
+/* ---------------- View only (KW-115) ---------------- */
+// A View only user (role `viewer`) sees what an ordinary user sees and changes nothing. The SERVER refuses every change whatever the screen does; the screens ask mayChange() so nothing is
+// offered that would only be refused. Ask it on the same line as the button that opens a change (tests/test_view_only_screens.py finds the ones that forget). A window worth READING is opened
+// with modal(..., { viewable: true }): the same window, every control locked, only Close.
+const mayChange = () => !!State.user && State.user.role !== 'viewer';
+const VIEW_ONLY_CALLS = ['/auth/login', '/auth/download-token', '/presence', '/activity', '/me/password', '/me/theme'];       // (the server's list: VIEW_ONLY_ALLOWED)
+const VIEW_ONLY_TEXT = 'Your account is View only: you can look at records and print reports, but you cannot make changes.';
+
 /* ---------------- API ---------------- */
 async function api(method, path, body, extra) {
+  if (method !== 'GET' && State.user && !mayChange() && !VIEW_ONLY_CALLS.includes(path)) throw new Error(VIEW_ONLY_TEXT);
   const opts = { method, headers: {} };
   if (State.token) opts.headers['Authorization'] = 'Bearer ' + State.token;
   if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
@@ -88,7 +97,7 @@ const el = (tag, attrs = {}, ...kids) => {
     else if (k.startsWith('on')) n.addEventListener(k.slice(2), attrs[k]);
     else if (attrs[k] != null) n.setAttribute(k, attrs[k]);
   }
-  for (const kid of kids.flat()) { if (kid != null) n.append(kid.nodeType ? kid : document.createTextNode(kid)); }
+  for (const kid of kids.flat()) { if (kid != null && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(kid)); }
   return n;
 };
 const fmt = (n, d = 0) => (n == null ? '—' : Number(n).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d }));
@@ -204,6 +213,7 @@ function presenceWarn(label, others) {      // resolves true = open anyway, fals
 // Call before opening an editor for `key` (run:12, batch:3, tote:45). Returns false if the person chose Cancel. The editor window that opens next is then tracked
 // until it is closed (see the observer below), however it is closed.
 async function presenceEnter(key, label) {
+  if (!mayChange()) return true;               // KW-115: a reader overwrites nobody, so there is nothing to warn about or to announce
   await presenceBeat();
   const others = presenceOthers(key);
   if (others.length && !(await presenceWarn(label, others))) return false;
@@ -254,7 +264,7 @@ async function idleSignOut(minutes) {
   Idle.firing = true;
   const saved = [], problems = [];
   try {
-    for (const bg of document.querySelectorAll('#modalRoot .modal-bg')) {
+    for (const bg of mayChange() ? document.querySelectorAll('#modalRoot .modal-bg') : []) {
       if (Idle.warn && bg === Idle.warn.bg) continue;
       if (!bg.querySelector('button.section-save')) continue;
       let flushed = true;                       // (KW-101) a run window also saves its header and feedstock entries, which no section Save covers
@@ -356,14 +366,14 @@ async function boot() {
   try {
     State.user = (await api('GET', '/me')); applyTheme(State.user.theme);
     if (State.user.mustChange) {
-      $('#whoName').textContent = State.user.name;
+      $('#whoName').replaceChildren(State.user.name, ...(mayChange() ? [] : [' ', el('span', { class: 'badge view-only', title: VIEW_ONLY_TEXT }, 'View only')]));
       show('app');
       changePasswordModal(true);                       // its Save signs in again with the new password and calls boot()
       return;
     }
     await refreshDlToken();
     State.ref = await api('GET', '/refdata');
-    $('#whoName').textContent = State.user.name;
+    $('#whoName').replaceChildren(State.user.name, ...(mayChange() ? [] : [' ', el('span', { class: 'badge view-only', title: VIEW_ONLY_TEXT }, 'View only')]));
     $('#tabs [data-tab=admin]').closest('.tab-group').classList.toggle('hidden', State.user.role !== 'admin');
     if (State.tab === 'admin' && State.user.role !== 'admin') State.tab = 'dashboard';
     show('app'); selectTab(State.tab);
@@ -530,7 +540,7 @@ function stabGroups(rows) {
   return build(rows, 0, []);
 }
 // A tote can be selected, moved, put on hold or written off only while it is In stock or on Hold; WIP belongs to a run or a batch, consumed / disposed is history.
-const toteSelectable = t => t.status === 'in_stock' || t.status === 'hold';
+const toteSelectable = t => mayChange() && (t.status === 'in_stock' || t.status === 'hold');
 // The kilograms shown above the table and on every group heading: the average harvest weights of the totes In stock.
 const kgInStock = totes => totes.filter(t => t.status === 'in_stock').reduce((a, t) => a + (t.avgWeightKg || 0), 0);
 // A tote's grade, from the administrator's grading rules (Admin > Feedstock grading); hover for the rule that decided it.
@@ -580,8 +590,8 @@ async function pageStabilized(v) {
   v.append(el('div', { class: 'page-head' },
     el('h2', {}, 'Feedstock Inventory'),
     el('div', { class: 'actions' },
-      el('button', { class: 'secondary', onclick: openFeedstockImport }, '📤 Bulk import CSV'),
-      el('button', { onclick: openHarvest }, '+ Check in harvest'))));
+      mayChange() && el('button', { class: 'secondary', onclick: openFeedstockImport }, '📤 Bulk import CSV'),
+      mayChange() && el('button', { onclick: openHarvest }, '+ Check in harvest'))));
   const r = await api('GET', '/totes');
   stabCache = r.totes;
   const countEl = el('span', { class: 'muted' });
@@ -660,11 +670,11 @@ async function pageStabilized(v) {
     if (!n) return;
     bulkBar.append(
       el('span', {}, el('b', {}, n), ' tote' + (n === 1 ? '' : 's') + ' selected'),
-      el('button', { onclick: () => bulkMoveTotes([...selected]) }, 'Move selected'),
-      el('button', { onclick: () => holdTotes(stabCache.filter(t => selected.has(t.id)), true) }, 'Put on hold'),
-      el('button', { onclick: () => holdTotes(stabCache.filter(t => selected.has(t.id)), false) }, 'Release from hold'),
-      el('button', { onclick: () => bulkSetTotes([...selected]) }, 'Set values for selected'),
-      el('button', { class: 'danger', onclick: () => disposeSimple('tote', [...selected], 'tote') }, 'Dispose / write off'),
+      mayChange() && el('button', { onclick: () => bulkMoveTotes([...selected]) }, 'Move selected'),
+      mayChange() && el('button', { onclick: () => holdTotes(stabCache.filter(t => selected.has(t.id)), true) }, 'Put on hold'),
+      mayChange() && el('button', { onclick: () => holdTotes(stabCache.filter(t => selected.has(t.id)), false) }, 'Release from hold'),
+      mayChange() && el('button', { onclick: () => bulkSetTotes([...selected]) }, 'Set values for selected'),
+      mayChange() && el('button', { class: 'danger', onclick: () => disposeSimple('tote', [...selected], 'tote') }, 'Dispose / write off'),
       el('button', { class: 'secondary', onclick: () => { selected.clear(); updateBulk(); } }, 'Clear'));
   }
   // Multi-select dropdown filters. The panel lives on <body> (position: fixed) so the scrolling table can't clip it, and
@@ -746,6 +756,7 @@ async function pageStabilized(v) {
     checkSyncs = [];
     // one box for a set of totes: ticked = every one that can be selected is, a dash = some are, greyed out = none can be
     const setBox = (totes, what) => {
+      if (!mayChange()) return '';
       const can = totes.filter(toteSelectable);
       const cb = el('input', { type: 'checkbox', class: 'rowcheck', 'aria-label': 'Select ' + what, disabled: can.length ? null : 'disabled',
         title: can.length ? 'Select ' + what + (can.length < totes.length ? ' (' + (totes.length - can.length) + ' in use or used up cannot be selected)' : '') : 'None of these totes can be selected' });
@@ -804,14 +815,14 @@ async function pageStabilized(v) {
         el('td', { class: 'checkcol' }, box),
         ...tcols.map(c => el('td', { class: c.key === 'lot' ? 'mono' : (c.center ? 'ctr' : (c.numeric ? 'num' : '')) }, c.cell(t))),
         el('td', {}, presenceBadge('tote:' + t.id), rowMenu(t.lot, [
-          movable ? ['Move', () => moveTote(t)] : null,
-          t.status === 'in_stock' ? ['Put on hold', () => holdTotes([t], true)] : null,           // KW-108: hold is a status, the tote stays where it is
-          t.status === 'hold' ? ['Release from hold', () => holdTotes([t], false)] : null,
-          movable ? ['Update', () => updateCondition(t)] : null,
+          movable && mayChange() ? ['Move', () => moveTote(t)] : null,
+          mayChange() && t.status === 'in_stock' ? ['Put on hold', () => holdTotes([t], true)] : null,           // KW-108: hold is a status, the tote stays where it is
+          mayChange() && t.status === 'hold' ? ['Release from hold', () => holdTotes([t], false)] : null,
+          movable && mayChange() ? ['Update', () => updateCondition(t)] : null,
           ['Label', () => printLabels([toteLabel(t)])],
-          ['Report loss', () => newLossReport({ toteId: t.id })],
+          mayChange() && ['Report loss', () => newLossReport({ toteId: t.id })],
           (t.grind === 'Fine' || (t.status === 'consumed' && !t.runId)) ? ['Trace', () => showPreprocTrace(t)] : null,
-          movable ? ['Delete', () => delTote(t), 'danger'] : null,
+          movable && mayChange() ? ['Delete', () => delTote(t), 'danger'] : null,
           t.status === 'wip' && State.user && State.user.role === 'admin' ? ['Free tote…', () => freeTote(t), 'danger'] : null
         ]))));
     });
@@ -865,7 +876,7 @@ async function pageStabilized(v) {
     const foldBtn = el('button', { type: 'button', class: 'ghost sc-fold', onclick: () => { const open = !allCards().some(c => c.open); allCards().forEach(c => { c.open = open; }); syncFold(); } });
     const syncFold = () => { foldBtn.textContent = allCards().some(c => c.open) ? 'Collapse all' : 'Expand all'; };
     if (grouped) {
-      host.append(el('div', { class: 'viewbar stab-filters' }, el('label', { class: 'sc-all' }, setBox(rows, 'every tote shown'), ' Select all shown'),
+      host.append(el('div', { class: 'viewbar stab-filters' }, mayChange() ? el('label', { class: 'sc-all' }, setBox(rows, 'every tote shown'), ' Select all shown') : null,
         foldBtn,
         ...cols().filter(c => c.options).map(c => filterButton(c, c.label + ': '))));
       if (!rows.length) host.append(el('div', { class: 'empty card' }, 'No totes match.'));
@@ -894,6 +905,7 @@ async function pageStabilized(v) {
   if (view.pageY != null) { window.scrollTo(0, view.pageY); view.pageY = null; }          // KW-105: back where the page was before the save
 }
 function rowCheck(item, selected, onChange) {
+  if (!mayChange()) return '';                 // KW-115: selecting only serves the bulk changes
   if (item.status === 'consumed' || item.status === 'sold' || item.status === 'disposed') return '';
   if (item.status === 'wip') return el('input', { type: 'checkbox', class: 'rowcheck', disabled: 'disabled', title: 'In use by a production run or a pre-processing batch, so it cannot be selected' });
   const cb = el('input', {
@@ -1393,7 +1405,7 @@ function runCard(run, lossSum) {
         el('button', { class: 'secondary', onclick: () => openAttachments(run) },
           '📎 Documents' + (run.attachments && run.attachments.length ? ' (' + run.attachments.length + ')' : '')),
         moreMenu([
-          ['Report a loss', () => newLossReport({ runId: run.id }), 'Report product lost from this run'],
+          mayChange() && ['Report a loss', () => newLossReport({ runId: run.id }), 'Report product lost from this run'],
           canAmendLog() ? (run.amendment ? ['✏️ Continue amendment', () => openRunLog(run.id)] : ['✏️ Amend run', () => openAmendDialog(run)]) : null,
           ['🧫 Lab results', () => openLabResults(run)],
           ['Print FG labels', () => printLabels(run.fgLots.map(f => fgLabel(f, run)))],
@@ -1495,7 +1507,7 @@ async function pageProduction(v) {
     el('h2', {}, 'Production Runs'),
     el('div', { class: 'actions' },
       State.user.role === 'admin' && settingValue('historical_entry_enabled', 0) ? el('button', { class: 'secondary', onclick: () => openHistoricalRun(), title: 'Enter a run that already happened, with its original lot number and date' }, '+ Historical run') : null,
-      el('button', { onclick: () => openNewRun() }, '+ New production run'))));
+      mayChange() && el('button', { onclick: () => openNewRun() }, '+ New production run'))));
   const [r, dr, lossSum] = await Promise.all([api('GET', '/production'), api('GET', '/production/drafts'), lossSummary()]);       // KW-99: the loss summary is fetched once per page draw
   if (!r.runs.length && !dr.drafts.length) { v.append(el('div', { class: 'empty card' }, 'No production runs yet. Click “New production run” to process stabilized totes into finished goods.')); return; }
   const view = State.prodView || (State.prodView = prodViewFresh());
@@ -1645,12 +1657,14 @@ function closeAllModals() { document.querySelectorAll('#modalRoot .modal-bg').fo
 // banner and per-sample label printing stay usable; controls added later (tables
 // redrawn) are locked too.
 function lockLogBody(root) {
+  if (!mayChange()) root.classList.add('view-locked');          // KW-115: the Save / + / - buttons are not shown at all (styles.css), the rest is greyed out
   const apply = () => root.querySelectorAll('input, select, textarea, button').forEach(c => {
-    if (!c.closest('.allow-locked') && !c.classList.contains('stage-step')) c.disabled = true;
+    if (!c.disabled && !c.closest('.allow-locked') && !c.classList.contains('stage-step') && !c.classList.contains('sop-icon')) c.disabled = true;
   });
   apply();
-  new MutationObserver(apply).observe(root, { childList: true, subtree: true });
+  new MutationObserver(apply).observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });      // (also a control a section switches back on by itself)
 }
+const viewOnlyBanner = text => el('div', { class: 'lock-banner allow-locked' }, el('span', {}, '🔒 View only. ' + text + ' You can read every entry, but not change it.'));
 function logLockBanner(run, extra) {
   if (run.amendment && !canAmendLog()) {
     return el('div', { class: 'lock-banner allow-locked' }, el('span', {},
@@ -1660,11 +1674,11 @@ function logLockBanner(run, extra) {
     return el('div', { class: 'amend-banner allow-locked' },
       el('b', {}, '✏️ Amendment open'), ' — ' + (run.amendment.categoryLabel || '') + ': ' + run.amendment.reason
       + ' (opened by ' + (run.amendment.openedBy || '—') + '). Edit below, then submit the amendment. Product stays on hold until it is re-reviewed.',
-      el('div', { class: 'actions' }, el('button', { type: 'button', onclick: () => openSubmitAmendment(run) }, 'Submit amendment…')));
+      el('div', { class: 'actions' }, mayChange() && el('button', { type: 'button', onclick: () => openSubmitAmendment(run) }, 'Submit amendment…')));
   }
   return el('div', { class: 'lock-banner allow-locked' },
     el('span', {}, '🔒 Finalized — read only. ' + (extra || 'To change any production-log entry, the run must be amended (a reason is required and the change is recorded as a revision). Documents and printing labels are not affected.')
-      + (canAmendLog() ? '' : ' You don’t have the Production Log Amender permission — ask an administrator.')),
+      + (canAmendLog() ? '' : !mayChange() ? ' Your account is View only.' : ' You don’t have the Production Log Amender permission — ask an administrator.')),
     canAmendLog() ? el('button', { type: 'button', onclick: () => openAmendDialog(run) }, '✏️ Amend run…') : null);
 }
 function amendBanner(run) {
@@ -1777,13 +1791,14 @@ function analysisInfoButton(run) {
   const tip = run.excludeFromStats
     ? 'Yield & Usage analysis: this run is EXCLUDED' + (run.excludeReason ? ' (' + run.excludeReason + ')' : '') + '. Click to change.'
     : 'Yield & Usage analysis: this run is included in the statistics. Click to exclude a test, spoiled or unrepresentative run.';
+  const shown = mayChange() ? tip : tip.replace(/ Click to .*$/, '');
   // bar-chart glyph = "analysis"; a slash through it when the run is excluded
   const svg = '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">'
     + '<rect x="2" y="9" width="3" height="5" rx=".6"/><rect x="6.5" y="5" width="3" height="9" rx=".6"/><rect x="11" y="2" width="3" height="12" rx=".6"/>'
     + (run.excludeFromStats ? '<path d="M1.5 14.5 14.5 1.5" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/><path d="M1.5 14.5 14.5 1.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>' : '')
     + '</svg>';
-  return el('button', { type: 'button', class: 'info-btn' + (run.excludeFromStats ? ' on' : ''), 'data-tip': tip, 'aria-label': tip,
-    onclick: () => editRun(run), html: svg });
+  return el('button', { type: 'button', class: 'info-btn' + (run.excludeFromStats ? ' on' : ''), 'data-tip': shown, 'aria-label': shown,
+    onclick: () => mayChange() && editRun(run), html: svg });
 }
 // Opens (and scrolls to) one section of a production-log modal: sections are the
 // top-level accordions, identified by their summary text.
@@ -1865,10 +1880,10 @@ function draftCard(d, lossSum) {
     el('div', { class: 'page-head', style: 'margin:0 0 8px' },
       el('h3', { style: 'margin:0' }, mono(d.processingLot), '  ', el('span', { class: 'badge hold' }, 'Not yet submitted'), d.historical ? [' ', el('span', { class: 'pill' }, 'Historical')] : null, ' ', lossBadge(lossSum, d.id, d.processingLot), ' ', presenceBadge('run:' + d.id)),
       el('div', { class: 'actions' },
-        el('button', { onclick: () => openRun(d) }, 'Resume'),
-        el('button', { class: 'secondary', onclick: () => newLossReport({ runId: d.id }), title: 'Report product lost from this run' }, 'Report a loss'),
+        el('button', { onclick: () => openRun(d) }, mayChange() ? 'Resume' : 'View'),
+        mayChange() && el('button', { class: 'secondary', onclick: () => newLossReport({ runId: d.id }), title: 'Report product lost from this run' }, 'Report a loss'),
         el('button', { class: 'secondary', onclick: () => openSampleLabels(d) }, 'Print sample labels'),
-        el('button', { class: 'danger', onclick: () => discardDraft(d) }, 'Discard'))),
+        mayChange() && el('button', { class: 'danger', onclick: () => discardDraft(d) }, 'Discard'))),
     el('div', { class: 'summary-line' },
       sl('Run date', d.runDate), sl('SKU', d.sku ? skuName(d.sku) : '—'),
       sl('Totes selected', d.toteLots.length ? d.toteLots.join(', ') : '—'),
@@ -2106,7 +2121,7 @@ async function openAttachments(run) {
         ['View', () => window.open(attDownloadUrl(run.id, a.id, false), '_blank')],
         /\.(docx|xlsx)$/i.test(a.filename || '') ? ['Preview', () => previewAttachment(run.id, a.id, a.filename)] : null,
         ['Download', () => { const l = el('a', { href: attDownloadUrl(run.id, a.id, true), download: a.filename }); document.body.append(l); l.click(); l.remove(); }],
-        ['Delete', async () => { if (!confirm('Remove “' + a.filename + '”?')) return; await api('DELETE', '/production/' + run.id + '/attachments/' + a.id); toast('Removed'); refresh(); }, 'danger']
+        mayChange() && ['Delete', async () => { if (!confirm('Remove “' + a.filename + '”?')) return; await api('DELETE', '/production/' + run.id + '/attachments/' + a.id); toast('Removed'); refresh(); }, 'danger']
       ])
     ]), [false, true, false, false, false]));
   }
@@ -2131,7 +2146,7 @@ async function openAttachments(run) {
   const coaCard = run.status === 'completed' ? el('div', { class: 'card', style: 'margin:10px 0;padding:12px 14px' },
     el('div', { style: 'display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap' },
       el('div', {}, el('b', {}, '🧫 Certificate of Analysis (PDF)'),
-        el('div', { class: 'help' }, 'Results against the product specification, from the lab results entered for this run. Upload the lab reports below, then enter their values under Lab results.')),
+        el('div', { class: 'help' }, 'Results against the product specification, from the lab results entered for this run. ' + (mayChange() ? 'Upload the lab reports below, then enter their values under Lab results.' : ''))),
       el('div', { style: 'display:flex;gap:8px' },
         el('button', { type: 'button', onclick: () => window.open(coaPdfUrl(run.id, false), '_blank') }, 'View'),
         el('button', { type: 'button', class: 'secondary', onclick: () => { const l = el('a', { href: coaPdfUrl(run.id, true), download: run.processingLot + '_Certificate-of-Analysis.pdf' }); document.body.append(l); l.click(); l.remove(); } }, '⬇ Download'),
@@ -2141,7 +2156,7 @@ async function openAttachments(run) {
       el('span', { class: 'muted' }, 'lab results, paper logs, images — PDF, images, Office docs (max 25 MB each)')),
     summaryCard, coaCard,
     el('label', {}, 'Attached documents'), listHost,
-    el('div', { style: 'margin-top:16px' },
+    mayChange() && el('div', { style: 'margin-top:16px' },
       el('label', {}, 'Add documents'),
       el('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap' }, fileInput, cameraBtn, cameraInput),
       status));
@@ -3248,7 +3263,7 @@ function buildSeparationSection(getRunId, values, samplePoints, processingLot, o
   // (what earlier runs stored stays in their data).
   const liquidWtInp = el('input', { inputmode: 'decimal', placeholder: 'kg' }); attachNumericMask(liquidWtInp, 2);
   if (values.liquidWeightKg != null) liquidWtInp.value = formatQcValue(values.liquidWeightKg, 2);
-  else if (v2) liquidWtInp.value = '0';
+  else if (v2 && mayChange()) liquidWtInp.value = '0';
   const liquidVolT = el('span', { class: 'help' });
   const liquidTile = (span, text, cls) => { span.className = text != null ? (cls || 'qc-check-result-value') : 'help'; span.textContent = text != null ? text : '—'; };
   const liquidRow = (label, node) => el('div', { class: 'qc-check-result' }, el('span', { class: 'qc-check-result-label' }, label), node);
@@ -3274,6 +3289,7 @@ function buildSeparationSection(getRunId, values, samplePoints, processingLot, o
   const prefillNote = el('div', { class: 'help hidden' });
   const PREFILL_KEYS = ['qcPh', 'tdsPct', 'brixPct', 'mannitolPct', 'rhoLiquidGMl'];
   function prefillFromExtraction() {
+    if (!mayChange()) return;                     // KW-115: a reader is shown what was saved, never a value filled in for the next save
     const src = v2 && getQcSource ? getQcSource() : null;
     if (!src || !src.values || !liquidQc.fill(src.values, PREFILL_KEYS)) return;
     prefillNote.textContent = 'Pre-filled from ' + src.label + ' (change any value that differs). TSliquid (%) is entered here.';
@@ -4261,6 +4277,7 @@ function amountTile() {
 // KW-21: a preservative the product does not use (its SKU target is 0) starts at 0 in each tank's box, so nothing has to be typed for it. Only a blank box is filled, a value the person
 // typed is never touched, and a 0 put here is taken away again if the SKU changes to one that uses the preservative.
 function zeroFillIfNotUsed(inputs, target) {
+  if (!mayChange()) return;
   const unused = target != null && +target === 0;
   Object.values(inputs).forEach(i => {
     if (!i._autoWired) { i._autoWired = true; i.addEventListener('input', () => { delete i.dataset.auto; }); }
@@ -4910,7 +4927,7 @@ async function openRun(draftSummary, opts) {
   let autosaveTimer = null, autosaveBusy = null, lastSavedJson = null, feedstockBuilding = false;
   function setAutosaveNote(text, bad) { autosaveNote.textContent = text; autosaveNote.classList.toggle('bad', !!bad); }
   function scheduleAutosave() {
-    if (!draftId) return;
+    if (!draftId || !mayChange()) return;
     clearTimeout(autosaveTimer);
     autosaveTimer = setTimeout(() => autosaveNow({ interactive: true }), AUTOSAVE_DELAY_MS);
   }
@@ -4919,7 +4936,7 @@ async function openRun(draftSummary, opts) {
   async function autosaveNow(o) {
     o = o || {};
     clearTimeout(autosaveTimer); autosaveTimer = null;
-    if (!draftId) return true;
+    if (!draftId || !mayChange()) return true;
     while (autosaveBusy) { try { await autosaveBusy; } catch (e) { /* its own caller reports it */ } }
     const payload = buildPayload(), json = JSON.stringify(payload);
     if (json === lastSavedJson) return true;
@@ -4970,6 +4987,7 @@ async function openRun(draftSummary, opts) {
     // offered here at all, same as one on hold (KW-108: hold is the status, not a location).
     const rows = totes.filter(t => {
       if (selected.has(t.id)) return true;
+      if (!mayChange()) return false;                    // KW-115: a reader sees the totes on the run, not the ones that could be added
       if (t.status === 'hold') return false;
       if (t.status === 'wip') return false;
       return (!sp.length || sp.includes(t.species)) &&
@@ -5204,7 +5222,7 @@ async function openRun(draftSummary, opts) {
   dilutionSummary.onChange(() => dilutionPasses.refresh());
   const dilutionsSection = buildDilutionsSection(draft?.dilutions || [], ensureRunId);
   const packagingEntriesSection = buildPackagingEntriesSection(draft?.packagingEntries || [], ensureRunId);
-  const notesSection = buildNotesSection(ensureRunId, true);
+  const notesSection = buildNotesSection(ensureRunId, mayChange());
   const packagingPackagedInp = el('input', { type: 'datetime-local', value: stages.packaging?.packagedAt || '' });
   // QC Check + Sample Point ("LKE characterization") moved to the bottom of
   // Dilution & Preservation -- still packaging-stage columns/endpoints under
@@ -5279,9 +5297,9 @@ async function openRun(draftSummary, opts) {
         field('Notes', el('textarea', { id: 'r_notes', rows: '2', placeholder: 'Optional batch notes' }, draft?.notes || '')))),
     el('details', { class: 'accordion', 'data-sop-spot': 'production.feedstock', ...(fresh ? { open: '' } : {}) }, el('summary', {}, 'Feedstock'),
       el('div', { class: 'accordion-body' },
-        field('Filter totes', generalFilterInp),
+        ...(mayChange() ? [field('Filter totes', generalFilterInp),
         field('Stabilization method', stabFilterSel),
-        el('div', { class: 'help' }, reqLabel('Select at least one tote')), pickHost, summary,
+        el('div', { class: 'help' }, reqLabel('Select at least one tote'))] : []), pickHost, summary,
         el('h4', { style: 'margin:14px 0 4px;font-size:13px' }, 'Feedstock characterization'), feedstockHost)),
     homogenizationSection, extractionSection, separationSection,
     pasteurizationSection.box,
@@ -5298,7 +5316,7 @@ async function openRun(draftSummary, opts) {
         el('div', { style: 'margin-top:6px' }, packagingSaveBtn, packagingStatus))),
     notesSection.box,
     sampleSummary.box,
-    el('div', { class: 'sign-box loss-finish-box' }, el('h4', {}, 'Finish this run as a loss'),
+    mayChange() && el('div', { class: 'sign-box loss-finish-box' }, el('h4', {}, 'Finish this run as a loss'),
       el('div', { class: 'help' }, 'Use this when the run produced no product (for example the feedstock was lost). Nothing is packaged and the other required fields are not needed; the run is closed against a loss report and Quality decides on it there. '
         + 'To finish the run normally, use “Finalize run” below.'),
       el('div', { style: 'margin-top:8px' }, el('button', { type: 'button', class: 'danger', onclick: () => finishAsLoss() }, 'Finish this run as a loss…'))));
@@ -5311,7 +5329,8 @@ async function openRun(draftSummary, opts) {
   }));
   // Any edit in the run window (header, tote ticks, tote cards) checks, a few seconds later, whether the header / feedstock entries differ from what was last saved.
   ['input', 'change', 'click'].forEach(ev => body.addEventListener(ev, scheduleAutosave));
-  if (draftId) { setAutosaveNote('Entries in this run are saved automatically as you work.', false); lastSavedJson = JSON.stringify(buildPayload()); }     // (what was loaded is what is stored)
+  if (!mayChange()) autosaveNote.replaceWith(viewOnlyBanner('This run is still in progress.'));
+  else if (draftId) { setAutosaveNote('Entries in this run are saved automatically as you work.', false); lastSavedJson = JSON.stringify(buildPayload()); }     // (what was loaded is what is stored)
   // A hidden tab (a tablet put to sleep, another app in front) and a window that is closed save what is pending too; neither asks for a sign-in.
   const autosaveOnHide = () => {
     if (!body.isConnected) { document.removeEventListener('visibilitychange', autosaveOnHide); return; }
@@ -5420,7 +5439,7 @@ async function openRun(draftSummary, opts) {
       el('b', {}, h.release === 'grandfather' ? 'grandfathered, no review or Quality sign-off' : 'normal review and Quality release'), '.'));
   }
   modal(draft ? 'Production run — ' + draft.processingLot : 'New production run', body, finalizeRun, 'Finalize run',
-    { extraLabel: 'Save & close', onExtra: saveAndClose, wide: true, closeX: true, onClose: () => render() });
+    { extraLabel: 'Save & close', onExtra: saveAndClose, wide: true, closeX: true, onClose: () => render(), viewable: true });
   // (KW-101) the idle timeout calls this before it signs the person out, so the header and feedstock entries are saved with the sections
   const runWindow = body.closest('.modal-bg');
   if (runWindow) runWindow.kwFlush = () => autosaveNow({ interactive: false });
@@ -5907,7 +5926,7 @@ async function openReleaseRun(id) {
     }), [false, false, false, false, false]) : el('div', { class: 'help' }, 'No lab results are on file yet.'),
     waiting.length ? el('div', { class: 'help', style: 'margin-top:6px' }, el('b', {}, 'Still needed for release (' + waiting.length + '): '), waiting.map(x => x.name).join(', ')) : null,
     el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px' },
-      el('button', { type: 'button', onclick: () => openLabResults(d.run) }, 'Upload / enter lab results…'),
+      el('button', { type: 'button', onclick: () => openLabResults(d.run) }, mayChange() ? 'Upload / enter lab results…' : 'Lab results'),
       el('button', { type: 'button', class: 'secondary', onclick: () => window.open(coaPdfUrl(id, false), '_blank') }, 'View CoA')),
     d.lab.failed.length ? el('div', { class: 'help', style: 'color:var(--danger);font-weight:600;margin-top:6px' },
       'Outside specification: ' + d.lab.failed.join(', ') + '. A comment is required to release this lot.') : null));
@@ -5968,6 +5987,8 @@ async function openReleaseRun(id) {
       'By signing I confirm I have reviewed the production log for ' + d.lot + ' and that it is complete and accurate (or I am returning it for correction).',
       [['approve', 'Approve — log reviewed'], ['return', 'Return for correction']], 'review', { button: 'Sign review' })
       : el('div', { class: 'help sign-box' }, 'Awaiting review by a Production Manager. You do not have review permission.'));
+  } else if (d.state === 'returned' && !mayChange()) {
+    body.append(el('div', { class: 'help sign-box' }, 'Returned for correction: waiting for the production log to be corrected and submitted again.'));
   } else if (d.state === 'returned') {
     const c = el('textarea', { rows: '2', placeholder: 'What was corrected?' }), e2 = el('div', { class: 'error' });
     const b = el('button', { type: 'button', onclick: async () => {
@@ -6074,7 +6095,7 @@ async function lossesBox(runId) {
   return el('div', { class: 'sign-box' }, el('h4', {}, 'Losses reported against this run (' + list.length + ')'),
     list.length ? table(['Report', 'Found', 'What', 'Cause', 'Status', ''], list.map(l => [mono(l.reportNo), lossWhen(l.foundAt), lossKindName(l) + ' · ' + lossQtyText(l), l.causeName || '—', lossStatusBadge(l.status),
       rowActions([['Open', () => openLossReport(l.id)]])]), [false, false, false, false, false, false]) : el('div', { class: 'help' }, 'No loss has been reported for this run.'),
-    el('div', { style: 'margin-top:8px' }, el('button', { type: 'button', class: 'secondary', onclick: () => newLossReport({ runId }) }, 'Report a loss…')));
+    mayChange() && el('div', { style: 'margin-top:8px' }, el('button', { type: 'button', class: 'secondary', onclick: () => newLossReport({ runId }) }, 'Report a loss…')));
 }
 async function openRunLosses(runId, lot) {
   modal('Losses — ' + (lot || 'run'), await lossesBox(runId), async () => { render(); }, 'Close', { wide: true, noCancel: true });
@@ -6103,7 +6124,7 @@ const LOSS_FILTERS = [['notclosed', 'Not closed'], ['open', 'Open'], ['confirmed
 async function pageLosses(v) {
   State.lossFilter = State.lossFilter || 'notclosed';
   v.append(el('div', { class: 'page-head' }, el('h2', {}, 'Loss Reports'),
-    el('div', { class: 'actions' }, el('button', { onclick: () => newLossReport({}) }, '+ New loss report'))));
+    el('div', { class: 'actions' }, mayChange() && el('button', { onclick: () => newLossReport({}) }, '+ New loss report'))));
   const d = await api('GET', '/losses');
   const thr = d.thresholds || {};
   v.append(el('div', { class: 'help', style: 'margin-bottom:10px' },
@@ -6253,7 +6274,7 @@ async function openLossReport(id) {
       el('td', {}, e.user || '—', e.capacity ? el('div', { class: 'muted' }, e.capacity) : null), el('td', {}, e.comment ? '“' + e.comment + '”' : ''),
       el('td', { class: 'hashtxt', title: e.entryHash || '' }, shortHash(e.entryHash)))))))
     : el('div', { class: 'help' }, 'No events yet.'));
-  body.append(el('div', { style: 'margin-top:8px' }, el('button', { type: 'button', class: 'secondary', onclick: () => newLossReport({ correctsId: l.id, from: l }) }, 'File a correction…')));
+  if (mayChange()) body.append(el('div', { style: 'margin-top:8px' }, el('button', { type: 'button', class: 'secondary', onclick: () => newLossReport({ correctsId: l.id, from: l }) }, 'File a correction…')));
   body.append(el('div', { class: 'help', style: 'margin-top:6px' }, 'A loss report does not change stock. To take a tote or a finished-goods lot out of inventory, use “Dispose / write off” on Feedstock Inventory or Finished Goods.'));
   modal('Loss report — ' + l.reportNo, body, async () => { render(); }, 'Close', { wide: true, noCancel: true });
 }
@@ -6599,12 +6620,12 @@ async function pageFG(v) {
   const isQM = !!(State.user && State.user.isQualityManager);                       // KW-108: hold / release is a Quality Manager's
   const isMgr = !!(State.user && (State.user.isQualityManager || State.user.isProductionManager));   // units: a Production or Quality Manager
   const lotActions = f => rowActions([
-    f.status !== 'sold' ? ['Move', () => moveFG(f)] : null,
+    mayChange() && f.status !== 'sold' ? ['Move', () => moveFG(f)] : null,
     ['Label', () => printLabels([fgLabel(f)])],
     isQM && f.status === 'on_hand' ? ['Put on hold', () => holdFG([f], true)] : null,
     isQM && f.status === 'hold' ? ['Release from hold', () => holdFG([f], false)] : null,
-    ['Report loss', () => newLossReport({ fgLotId: f.id })],
-    f.skuAssigned === false && f.status === 'on_hand' && f.qty > 0 ? ['Assign SKU', () => assignSkuModal(f)] : null,
+    mayChange() && ['Report loss', () => newLossReport({ fgLotId: f.id })],
+    mayChange() && f.skuAssigned === false && f.status === 'on_hand' && f.qty > 0 ? ['Assign SKU', () => assignSkuModal(f)] : null,
     isMgr && f.status !== 'disposed' ? ['Edit units', () => editFG(f)] : null
   ]);
   function updateBulk() {
@@ -6615,10 +6636,10 @@ async function pageFG(v) {
     const picked = r.fg.filter(f => selected.has(f.id));
     bulkBar.append(...[
       el('span', {}, el('b', {}, n), ' lot' + (n === 1 ? '' : 's') + ' selected'),
-      el('button', { onclick: () => bulkMoveFG([...selected]) }, 'Move selected'),
+      mayChange() && el('button', { onclick: () => bulkMoveFG([...selected]) }, 'Move selected'),
       isQM && picked.some(f => f.status === 'on_hand') ? el('button', { class: 'secondary', onclick: () => holdFG(picked.filter(f => f.status === 'on_hand'), true) }, 'Put on hold') : null,
       isQM && picked.some(f => f.status === 'hold') ? el('button', { class: 'secondary', onclick: () => holdFG(picked.filter(f => f.status === 'hold'), false) }, 'Release from hold') : null,
-      el('button', { class: 'danger', onclick: () => disposeSimple('fg', [...selected], 'lot') }, 'Dispose / write off'),
+      mayChange() && el('button', { class: 'danger', onclick: () => disposeSimple('fg', [...selected], 'lot') }, 'Dispose / write off'),
       el('button', { class: 'secondary', onclick: () => { selected.clear(); draw(); } }, 'Clear')].filter(Boolean));
   }
   function draw() {
@@ -6638,7 +6659,7 @@ async function pageFG(v) {
     for (const f of shown) {
       const merged = !!(f.members && f.members.length > 1), open = merged && expanded.has(f.key);
       let check = rowCheck(f, selected, updateBulk);
-      if (merged && f.status !== 'sold') {                              // one checkbox for every lot on the line
+      if (mayChange() && merged && f.status !== 'sold') {                              // one checkbox for every lot on the line
         const ids = idsOf(f), cb = el('input', { type: 'checkbox', class: 'rowcheck', onclick: e => e.stopPropagation(), onchange: () => { ids.forEach(id => cb.checked ? selected.add(id) : selected.delete(id)); draw(); } });
         cb.checked = ids.every(id => selected.has(id)); check = cb;
       }
@@ -6648,7 +6669,7 @@ async function pageFG(v) {
         rows.push([rowCheck(m, selected, updateBulk), el('span', { class: 'muted' }, '↳ ', mono(m.lot)), fgSkuText(m), m.packageSize, fmt(fgUnits(m)), num(fmt(fgLitres(m), 0)), ...common(m), fgStatusWithWhy(m), lotActions(m)]);
       }
     }
-    host.append(table([allCb, 'FG lot', 'SKU', 'Pack', 'Units', 'Litres', 'TDS', 'pH', 'Produced', 'Location', 'Status', ''], rows, [false, false, false, false, true, true, false, false, false, false, false]));
+    host.append(table([mayChange() ? allCb : '', 'FG lot', 'SKU', 'Pack', 'Units', 'Litres', 'TDS', 'pH', 'Produced', 'Location', 'Status', ''], rows, [false, false, false, false, true, true, false, false, false, false, false]));
     updateBulk();
   }
   draw();
@@ -6754,7 +6775,7 @@ async function pageShipping(v) {
   v.append(el('div', { class: 'page-head' }, el('h2', {}, 'Shipping'),
     el('div', { class: 'actions' },
       el('button', { class: 'secondary', onclick: manageCustomers }, 'Customers'),
-      el('button', { onclick: newShipment }, '+ New shipment'))));
+      mayChange() && el('button', { onclick: newShipment }, '+ New shipment'))));
   v.append(el('div', { 'data-sop-spot': 'shipping.page' }));
   const custF = selectFrom('', [['', 'All customers'], ...State.ref.customers.map(c => [c.id, c.name])], reload, 'sh_cust');
   v.append(el('div', { class: 'toolbar' }, el('label', { style: 'margin:0 8px 0 0' }, 'Customer'), custF));
@@ -6774,8 +6795,8 @@ async function pageShipping(v) {
         rowActions([
           ['Packing slip', () => openShipment(s.id, 'slip')],
           ['Trace', () => openShipment(s.id, 'trace')],
-          ['Edit', () => openShipment(s.id, 'edit')],
-          s.status !== 'cancelled' ? ['Correct', () => openShipment(s.id, 'correct')] : null
+          [mayChange() ? 'Edit' : 'View', () => openShipment(s.id, 'edit')],
+          mayChange() && s.status !== 'cancelled' ? ['Correct', () => openShipment(s.id, 'correct')] : null
         ])
       ]), [false, false, false, true, true, true, false, false, false, false]));
   }
@@ -6945,7 +6966,7 @@ async function openShipment(id, mode) {
   const s = (await api('GET', '/shipments/' + id)).shipment;
   if (mode === 'slip') return printPackingSlip(s);
   if (mode === 'edit') return editShipment(s);
-  if (mode === 'correct') return newShipment({ shipment: s });
+  if (mode === 'correct' && mayChange()) return newShipment({ shipment: s });
   // trace view
   const body = el('div', {},
     el('div', { class: 'summary-line' }, sl('Shipment', s.shipmentNo), sl('Customer', s.customer || '—'),
@@ -6986,7 +7007,7 @@ function editShipment(s) {
       notes: body.querySelector('#se_notes').value
     });
     toast('Shipment updated'); render();
-  }, 'Save');
+  }, 'Save', { viewable: true });
 }
 
 function printPackingSlip(s) {
@@ -7038,12 +7059,12 @@ async function manageCustomers() {
     if (!cs.length) { listHost.append(el('div', { class: 'help' }, 'No customers yet.')); }
     else listHost.append(table(['Customer', 'Destination', 'Contact', 'Email', 'Phone', ''], cs.map(c => [
       c.name, c.destination || el('span', { class: 'muted', title: 'No destination: units cannot be released for a shipment to this customer before the heavy-metals results' }, 'not set'), c.contact || '—', c.email || '—', c.phone || '—',
-      rowActions([['Edit', () => custForm(c, refresh)]])
+      rowActions([[mayChange() ? 'Edit' : 'View', () => custForm(c, refresh)]])
     ]), [false, false, false, false, false, false]));
   }
   const body = el('div', {},
     el('div', { class: 'page-head', style: 'margin:0 0 8px' }, el('h3', { style: 'margin:0' }, 'Customers'),
-      el('div', { class: 'actions' }, el('button', { onclick: () => custForm(null, refresh) }, '+ Add customer'))),
+      el('div', { class: 'actions' }, mayChange() && el('button', { onclick: () => custForm(null, refresh) }, '+ Add customer'))),
     listHost);
   await refresh();
   modal('Customers', body, async () => {}, 'Done');
@@ -7070,7 +7091,7 @@ function custForm(c, after) {
     if (!payload.name.trim()) throw new Error('Name is required.');
     if (c) await api('PUT', '/customers/' + c.id, payload); else await api('POST', '/customers', payload);
     State.ref = await api('GET', '/refdata'); toast('Saved'); after();
-  }, 'Save');
+  }, 'Save', { viewable: true });
 }
 
 /* ---------------- CIP (Clean In Place) log ---------------- */
@@ -7098,7 +7119,7 @@ async function pageCIP(v) {
   const isAdmin = State.user.role === 'admin';
   let events = [];
   v.append(el('div', { class: 'page-head' }, el('h2', {}, 'CIP Log'),
-    el('div', { class: 'actions' }, el('button', { onclick: () => openCipModal(null, events) }, '+ Log CIP'))));
+    el('div', { class: 'actions' }, mayChange() && el('button', { onclick: () => openCipModal(null, events) }, '+ Log CIP'))));
   v.append(el('div', { 'data-sop-spot': 'cip.page' }));
   events = (await api('GET', '/cip')).events;
   v.append(el('div', { class: 'help', style: 'margin-bottom:10px' },
@@ -7151,7 +7172,7 @@ async function pageCIP(v) {
         cipChemicalsText(e),
         e.result ? badge(e.result === 'pass' ? 'ok' : 'low', e.result.toUpperCase()) : '—',
         e.operators || '—', e.processingLot ? mono(e.processingLot) : '—',
-        rowActions([['Edit', () => openCipModal(e, events)],
+        rowActions([[mayChange() ? 'Edit' : 'View', () => openCipModal(e, events)],
           isAdmin ? ['Delete', async () => {
             if (!confirm('Delete ' + e.ref + '? Its chemicals are refunded to stock.')) return;
             await api('DELETE', '/cip/' + e.id);
@@ -7235,7 +7256,7 @@ async function openCipModal(ev, events) {
     if (r.warnings && r.warnings.length) toast(r.warnings.join(' · '), true);
     else toast(ev ? 'CIP entry updated' : 'CIP logged');
     render();
-  }, ev ? 'Save changes' : 'Log CIP', { wide: true });
+  }, ev ? 'Save changes' : 'Log CIP', { wide: true, viewable: true });
 }
 
 /* ---------------- Reagents & packaging ---------------- */
@@ -7262,7 +7283,7 @@ async function pageConsumables(v) {
     if (!n) return;
     bulkBar.append(
       el('span', {}, el('b', {}, n), ' item' + (n === 1 ? '' : 's') + ' selected'),
-      el('button', { class: 'danger', onclick: () => disposeConsumables(r.consumables.filter(c => selected.has(c.id))) }, 'Dispose / write off'),
+      mayChange() && el('button', { class: 'danger', onclick: () => disposeConsumables(r.consumables.filter(c => selected.has(c.id))) }, 'Dispose / write off'),
       el('button', { class: 'secondary', onclick: () => { selected.clear(); draw(); } }, 'Clear'));
   }
   function itemsTable(items, opts) {
@@ -7271,7 +7292,7 @@ async function pageConsumables(v) {
       items.forEach(c => allCb.checked ? selected.add(c.id) : selected.delete(c.id)); draw();
     } });
     allCb.checked = items.length > 0 && items.every(c => selected.has(c.id));
-    const headers = [allCb, 'Item #', 'Item'];
+    const headers = [mayChange() ? allCb : '', 'Item #', 'Item'];
     const bools = headers.map(() => false);
     if (opts.showType) { headers.push('Type'); bools.push(false); }
     if (opts.showMaker) { headers.push('Manufacturer'); bools.push(false); }
@@ -7298,8 +7319,8 @@ async function pageConsumables(v) {
       row.push(stockLocationsCell(c, opts.wholeUnits ? 0 : 1), c.lastCountedAt ? el('span', { title: 'Last counted ' + fmtWhen(c.lastCountedAt) + (c.lastCountedBy ? ' by ' + c.lastCountedBy : '') }, onHandText) : onHandText, fmt(c.reorderLevel, 1),
         c.costPerUnit != null ? '$' + fmt(c.costPerUnit, 2) : '—',
         badge(c.low ? 'low' : 'ok', c.low ? 'LOW' : 'OK'),
-        rowActions([['Receive', () => adjustC(c, 1)], ['Adjust', () => adjustStock(c)], ['Lots' + (c.lotCount ? ' (' + c.lotCount + ')' : ''), () => openItemLots(c)],
-          ['Dispose', () => disposeConsumables([c]), 'danger'], ['Edit', () => editC(c)]]));
+        rowActions([mayChange() && ['Receive', () => adjustC(c, 1)], mayChange() && ['Adjust', () => adjustStock(c)], ['Lots' + (c.lotCount ? ' (' + c.lotCount + ')' : ''), () => openItemLots(c)],
+          mayChange() && ['Dispose', () => disposeConsumables([c]), 'danger'], [mayChange() ? 'Edit' : 'View', () => editC(c)]]));
       return row;
     };
     const rows = [];
@@ -7311,7 +7332,7 @@ async function pageConsumables(v) {
     const containers = r.consumables.filter(c => c.isContainer);
     const reagents = r.consumables.filter(c => !c.isContainer).sort((a, b) => (a.isCipAgent ? 1 : 0) - (b.isCipAgent ? 1 : 0));          // reagents first, then the CIP agents (each by name)
     host.append(el('div', { class: 'page-head' }, el('h2', {}, 'Reagents'),
-      el('div', { class: 'actions' }, el('button', { onclick: addConsumable }, '+ Add reagent'))));
+      el('div', { class: 'actions' }, mayChange() && el('button', { onclick: addConsumable }, '+ Add reagent'))));
     host.append(itemsTable(reagents, { history: true, showType: true, showMaker: 'full', showSds: true }));
     host.append(el('div', { class: 'help', style: 'margin-top:6px' },
       'Type groups items that are the same reagent (e.g. several Citric Acid grades or suppliers): the production log offers every item of a type and deducts from the one chosen. Set it with Edit.'));
@@ -7834,6 +7855,7 @@ async function receiveStock(c) {
 // A delivery's window: its details (fill in or correct), its documents (attach more at any time), and the lots that came with it.
 async function openDelivery(lot) {
   let rid = lot.receiptId;
+  if (!rid && !mayChange()) { toast('No delivery is recorded for this lot.'); return; }          // (opening it would create one)
   if (!rid) rid = (await api('POST', '/lots/' + lot.id + '/receipt')).id;
   const d = await api('GET', '/receipts/' + rid);
   const f = {};
@@ -7866,9 +7888,9 @@ async function openDelivery(lot) {
     el('div', { class: 'form-row' }, mk('currency', 'Currency', { maxlength: '3' }), mk('freight', 'Freight', { type: 'number', min: '0', step: 'any' }),
       mk('tax', 'Tax', { type: 'number', min: '0', step: 'any' }), mk('invoiceTotal', 'Invoice total', { type: 'number', min: '0', step: 'any' })),
     el('div', { class: 'form-row' }, mk('conditionNote', 'If a problem, what'), mk('notes', 'Notes')),
-    field('Reason for a correction', reason),
+    mayChange() && field('Reason for a correction', reason),
     el('h4', { style: 'margin:12px 0 4px' }, 'Documents'), docsHost,
-    el('div', { class: 'form-row' }, field('Type', kind), field('Add files', files), el('div', { class: 'field' }, el('label', {}, ' '), upload)),
+    mayChange() && el('div', { class: 'form-row' }, field('Type', kind), field('Add files', files), el('div', { class: 'field' }, el('label', {}, ' '), upload)),
     el('h4', { style: 'margin:12px 0 4px' }, 'Lots in this delivery'),
     table(['Lot', 'Item', 'Manufacturer lot', 'Received', 'Price / unit', 'Received as', 'On the invoice'], d.lots.map(l => [mono(l.lotCode), l.item, l.supplierLot, lotReceivedCell(l),
       l.unitPrice != null ? '$' + fmt(l.unitPrice, 4) : '—', l.receivedAs || '—', [l.invoiceDescription, l.lineTotal != null ? 'amount ' + fmt(l.lineTotal, 2) : null].filter(Boolean).join(' · ') || '—']),
@@ -7880,7 +7902,7 @@ async function openDelivery(lot) {
     ['supplier', 'invoiceNo', 'invoiceDate', 'poNumber', 'orderNo', 'deliveryDoc', 'carrier', 'shipDate', 'currency', 'freight', 'tax', 'invoiceTotal', 'conditionNote', 'notes'].forEach(k => { payload[k] = f[k].value; });
     await api('PUT', '/receipts/' + d.id, payload);
     toast('Saved');
-  }, 'Save details', { wide: true });
+  }, 'Save details', { wide: true, viewable: true });
 }
 function lotStatusBadge(l) {
   if (l.refusedAtReceipt) return badge('disposed', 'Refused at receipt');          // KW-109: every unit shipped was refused (a zero lot)
@@ -7900,7 +7922,7 @@ function lotsTable(items, onTrace) {
     items.map(l => [mono(l.lotCode), el('b', {}, l.supplierLot), l.item + (l.itemNumber ? ' (' + l.itemNumber + ')' : ''), l.supplier || '—',
       [l.invoiceNo ? 'Inv ' + l.invoiceNo : '', l.poNumber ? 'PO ' + l.poNumber : ''].filter(Boolean).join(' · ') || '—', l.receivedDate, l.expiryDate || '—',
       lotReceivedCell(l), num(fmt(l.qtyRemaining, l.qtyRemaining % 1 ? 2 : 0)), lotStatusBadge(l),
-      rowActions([['Trace', () => onTrace(l)], ['Documents' + (l.docCount ? ' (' + l.docCount + ')' : ''), () => openDelivery(l)]])]), [false, false, false, false, false, false, false, true, true, false, false]);
+      rowActions([['Trace', () => onTrace(l)], (l.receiptId || mayChange()) && ['Documents' + (l.docCount ? ' (' + l.docCount + ')' : ''), () => openDelivery(l)]])]), [false, false, false, false, false, false, false, true, true, false, false]);
 }
 async function openItemLots(c) {
   const r = await api('GET', '/consumables/' + c.id + '/lots');
@@ -7938,7 +7960,7 @@ async function openLotTrace(id) {
     l.qtyRefused > 0 ? sl('Shipped / refused at receipt', fmt(l.qtyShipped, 2) + ' / ' + fmt(l.qtyRefused, 2) + ' ' + l.unit) : null, el('span', {}, 'Status: ', lotStatusBadge(l)),
     sl('Received as', l.receivedAs || '—'), sl('Unit cost', l.unitPrice != null ? '$' + fmt(l.unitPrice, 4) + ' / ' + l.unit : '—'),
     sl('Invoice', l.invoiceNo || '—'), sl('PO', l.poNumber || '—'), sl('Order', l.orderNo || '—'), sl('Documents', l.docCount || 0)));
-  body.append(el('div', { style: 'margin:4px 0' }, el('button', { type: 'button', class: 'secondary', onclick: () => openDelivery(l) }, 'Delivery & documents')));
+  if (l.receiptId || mayChange()) body.append(el('div', { style: 'margin:4px 0' }, el('button', { type: 'button', class: 'secondary', onclick: () => openDelivery(l) }, 'Delivery & documents')));
   if (l.onHold) body.append(el('div', { class: 'help', style: 'color:var(--danger);font-weight:600' }, 'On hold: ' + (l.holdReason || '') + ' — no new use is assigned to this lot.'));
   body.append(el('h4', { style: 'margin:10px 0 4px' }, 'Used by (' + d.uses.length + ')'));
   body.append(d.uses.length ? table(['Reference', 'What', 'Quantity', 'Date', canEdit ? '' : null].filter(x => x !== null),
@@ -8198,7 +8220,7 @@ function editC(c) {
     await api('PUT', '/consumables/' + c.id, payload);
     State.ref = await api('GET', '/refdata');
     toast('Updated'); render();
-  }, 'Save');
+  }, 'Save', { viewable: true });
 }
 // Every receive/use/bulk-import/live Packaging-Sample Point deduction against
 // a container logs a consumable_txns row -- clicking its line in the
@@ -8567,9 +8589,9 @@ async function pageYield(v) {
           r.extractionBypassed ? 'bypassed' : (r.extractionEfficiency != null ? fmt(r.extractionEfficiency, 1) : '—'),
           r.finalPh != null ? fmt(r.finalPh, 2) : '—', r.finalTds != null ? fmt(r.finalTds, 2) : '—',
           (r.excluded ? ['Excluded' + (r.excludeReason ? ': ' + r.excludeReason : '')] : []).concat(r.flags.map(f => YU_FLAGS[f] || f)).join(' · ') || '—',
-          rowActions([['Edit', async () => {
+          rowActions([mayChange() && ['Edit', async () => {
             const run = (await api('GET', '/production')).runs.find(x => x.id === r.id);
-            if (run) editRun(run);
+            if (run && mayChange()) editRun(run);
           }]])]),
         [false, false, false, false, false, false, true, true, true, true, true, true, true, true, false, false]);
       [...body.querySelectorAll('tbody tr')].forEach((tr, i) => { if (data.runs[i].excluded) tr.style.opacity = '.55'; });
@@ -9137,6 +9159,7 @@ function sampleBulkBar(selected, byId) {
   return {
     el: bar,
     update() {
+      if (!mayChange()) return;
       const ids = [...selected];
       bar.classList.toggle('hidden', !ids.length); bar.innerHTML = '';
       if (!ids.length) return;
@@ -9188,12 +9211,12 @@ async function openSampleDetails(id) {
     s.status === 'removed' ? el('button', { class: 'secondary', onclick: async () => { await api('POST', '/samples/' + s.id + '/restore'); toast('Sample restored'); document.querySelector('.modal-bg')?.remove(); render(); } }, 'Undo removal') : null);
   const body = el('div', {}, table(['Field', 'Value'], rows),
     el('div', { class: 'form-row', style: 'margin-top:10px' }, field('Storage location', loc), field('Notes', notes)),
-    actions, el('h4', { style: 'margin:14px 0 6px' }, 'History'),
+    mayChange() && actions, el('h4', { style: 'margin:14px 0 6px' }, 'History'),
     table(['When', 'Event', 'Detail', 'By'], s.events.map(e => [sampleWhen(e.at), e.type.replace('_', ' '), e.detail || '—', e.by || '—'])));
   modal('Sample — ' + s.code, body, async () => {
     await api('PUT', '/samples/' + s.id, { location: loc.value, notes: notes.value });
     toast('Sample updated'); render();
-  }, 'Save changes', { wide: true });
+  }, 'Save changes', { wide: true, viewable: true });
 }
 
 // A "pick one or more" filter button (the look of the Feedstock Inventory column filters). `options` = [[value, label]]; nothing ticked = no filter.
@@ -9295,11 +9318,12 @@ function sampleViewBar(vs, dimKeys, onChange) {
 }
 // cols: [{ label, cell: sample => <td>, dim?: a SAMPLE_DIMS key (column hidden while grouped by it), collected?: true (sortable header) }]
 function sampleTable(rows, cols, vs, selected, bulk, redraw, emptyText) {
-  const selectable = s => ['available', 'in_cart'].includes(s.status);
+  const selectable = s => mayChange() && ['available', 'in_cart'].includes(s.status);
   const visible = cols.filter(c => !c.dim || !vs.groupBy.includes(c.dim));
   const cmp = (a, b) => String(a.collectedAt || '').localeCompare(String(b.collectedAt || '')) || a.code.localeCompare(b.code);
   if (vs.sort) rows = rows.slice().sort((a, b) => (vs.sort === 'asc' ? cmp(a, b) : cmp(b, a)));
   const all = el('input', { type: 'checkbox', onchange: () => { rows.filter(selectable).forEach(s => all.checked ? selected.add(s.id) : selected.delete(s.id)); redraw(); bulk.update(); } });
+  if (!mayChange()) all.classList.add('hidden');
   all.checked = rows.some(selectable) && rows.filter(selectable).every(s => selected.has(s.id));
   const tb = el('tbody', {});
   if (!rows.length) tb.append(el('tr', {}, el('td', { colspan: visible.length + 1, class: 'empty' }, emptyText)));
@@ -9472,6 +9496,14 @@ function analysisDisplayNames(lab, ids) {
 }
 async function drawSampleCart(host) {
   const { items, labs } = await api('GET', '/cart');
+  if (!mayChange()) {                                   // KW-115: what is in the cart and what each sample is waiting for, without the assigning
+    if (!items.length) { host.append(el('div', { class: 'empty card' }, 'The cart is empty.')); return; }
+    host.append(table(['Sample ID', 'Sample', 'Run', 'Lab', 'Analyses'], items.map(it => {
+      const lab = labs.find(l => l.id === it.cartLabId);
+      return [mono(it.idSimplified), (it.description || '—') + ' · ' + it.stageLabel, mono(it.processingLot), lab ? lab.name : 'Needs a lab', lab ? analysisDisplayNames(lab, it.cartAnalyses).join(', ') || 'Needs analyses' : '—'];
+    }), [false, false, false, false, false]));
+    return;
+  }
   const contactDefaults = await api('GET', '/requisition-contact');
   if (!items.length) { host.append(el('div', { class: 'empty card' }, 'The cart is empty. Add samples from the Analysis catalogue or the Retention inventory, then choose a lab and analyses for each.')); return; }
   if (!labs.length) host.append(el('div', { class: 'card', style: 'margin-bottom:10px' }, 'No active labs yet — an administrator adds labs and their analyses under Admin → Labs & analyses.'));
@@ -10063,7 +10095,7 @@ function preTile(span, text, warn) { span.className = text != null ? 'qc-check-r
 
 async function pagePreproc(v) {
   v.append(el('div', { class: 'page-head' }, el('h2', {}, 'Pre-Processing'),
-    el('div', { class: 'actions' }, el('button', { onclick: async () => {
+    el('div', { class: 'actions' }, mayChange() && el('button', { onclick: async () => {
       const b = await api('POST', '/preproc'); await openPreprocBatch(b.id);
     } }, '+ New batch'))));
   const { batches } = await api('GET', '/preproc');
@@ -10086,8 +10118,8 @@ function preprocDraftCard(b) {
     el('div', { class: 'page-head', style: 'margin:0 0 8px' },
       el('h3', { style: 'margin:0' }, mono(b.batchLot), '  ', el('span', { class: 'badge hold' }, 'Not yet completed'), ' ', presenceBadge('batch:' + b.id)),
       el('div', { class: 'actions' },
-        el('button', { onclick: () => openPreprocBatch(b.id) }, 'Resume'),
-        el('button', { class: 'danger', onclick: async () => {
+        el('button', { onclick: () => openPreprocBatch(b.id) }, mayChange() ? 'Resume' : 'View'),
+        mayChange() && el('button', { class: 'danger', onclick: async () => {
           if (!confirm('Discard this draft batch? Every tote pulled into it goes back into stock.')) return;
           await api('DELETE', '/preproc/' + b.id); toast('Draft discarded'); render();
         } }, 'Discard'))),
@@ -10133,7 +10165,8 @@ async function openPreprocBatch(id, section) {
   // Footer buttons call these once the sections below exist: "Save & close" saves every section; "Complete batch" saves then completes.
   let saveAllFn = async () => { throw new Error('Still loading — try again in a moment.'); }, completeFn = saveAllFn;
   modal('Pre-Processing batch — ' + B.batchLot, v, () => completeFn(), 'Complete batch',
-    { wide: true, closeX: true, onClose: () => render(), extraLabel: 'Save & close', onExtra: async () => { await saveAllFn(); render(); } });
+    { wide: true, closeX: true, onClose: () => render(), extraLabel: 'Save & close', onExtra: async () => { await saveAllFn(); render(); }, viewable: true });
+  if (!mayChange()) v.append(viewOnlyBanner('This batch is still in progress.'));
 
   const problemsHost = el('div', {});
   const drawProblems = () => {
@@ -10164,6 +10197,7 @@ async function openPreprocBatch(id, section) {
     ...activeSites().map(s => el('option', { value: s.code }, s.name)));
   const picks = new Set();
   async function loadPickTotes() {
+    if (!mayChange()) return;                       // KW-115: a reader sees the totes in the batch, not the ones that could be added
     const r = await api('GET', '/totes?status=in_stock');
     pickTotes = r.totes.filter(t => ['Coarse', 'Whole'].includes(t.grind || 'Coarse') && t.status === 'in_stock');
     drawPick();
@@ -10200,7 +10234,7 @@ async function openPreprocBatch(id, section) {
     const kg = B.inputs.reduce((a, i) => a + (i.weightKg || 0), 0);
     pickSummary.innerHTML = '';
     pickSummary.append(sl('Totes', B.inputs.length), sl('Input', fmt(kg, 1) + ' kg'), sl('Volume', fmt(B.inputs.reduce((a, i) => a + (i.volumeL || 0), 0), 0) + ' L'));
-    if (!B.inputs.length) { pickedHost.append(el('div', { class: 'help' }, 'Add totes from the pick list above.')); return; }
+    if (!B.inputs.length) { pickedHost.append(el('div', { class: 'help' }, mayChange() ? 'Add totes from the pick list above.' : 'No totes in this batch yet.')); return; }
     for (const i of B.inputs) {
       if (!(i.toteLotId in charCache)) {
         const r = await api('GET', '/totes/' + i.toteLotId + '/ph').catch(() => null);
@@ -10234,7 +10268,7 @@ async function openPreprocBatch(id, section) {
       pickedHost.append(el('div', { class: 'card', style: 'margin:8px 0;padding:10px' },
         el('div', { style: 'display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap' },
           el('div', {}, el('b', { class: 'mono' }, i.lot), el('div', { class: 'help' }, yearSite(i) + ' · ' + speciesName(i.species) + ' · avg ' + fmt(i.avgWeightKg, 1) + ' kg')),
-          field(reqLabel('Weight tote (kg)'), wInp), field('Volume tote (L)', vInp), rm), card));
+          field(reqLabel('Weight tote (kg)'), wInp), field('Volume tote (L)', vInp), mayChange() && rm), card));
     }
   }
   const updatePickSummary = () => {
@@ -10242,9 +10276,9 @@ async function openPreprocBatch(id, section) {
     pickSummary.innerHTML = ''; pickSummary.append(sl('Totes', B.inputs.length), sl('Input', fmt(kg, 1) + ' kg'), sl('Volume', fmt(vol, 0) + ' L'));
   };
   const sPick = preSection('Feedstock pick list', [
-    el('div', { class: 'help', style: 'margin-bottom:6px' }, 'Only coarse or whole totes in stock (not on hold) are offered. Pulled totes are locked to this batch until it is completed or discarded.'),
+    ...(mayChange() ? [el('div', { class: 'help', style: 'margin-bottom:6px' }, 'Only coarse or whole totes in stock (not on hold) are offered. Pulled totes are locked to this batch until it is completed or discarded.'),
     el('div', { class: 'form-row' }, field('Search', qInp), field('Species', spSel), field('Site', siteSel)),
-    pickHost, el('div', { style: 'margin:8px 0' }, addBtn),
+    pickHost, el('div', { style: 'margin:8px 0' }, addBtn)] : []),
     pickSummary, pickedHost],
     async () => {
       // weight / volume save as you tab out of each box; this writes every pulled tote's current values in one go
@@ -10341,7 +10375,7 @@ async function openPreprocBatch(id, section) {
     el('div', { class: 'help', style: 'margin-bottom:6px' }, 'Pulled coarse or whole totes are shredded to a fine grind, and each output IBC becomes its own fine-grind lot (' + B.batchLot + '-01, -02 …) in Feedstock Inventory. Empty IBCs are deducted from Inventory Items when the batch is completed; the source totes’ emptied IBCs return to the Used IBC pool.'),
     field(reqLabel('Output location'), locSel),
     el('div', { class: 'tablewrap' }, el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, 'Empty IBC used'), el('th', {}, 'Qty'), el('th', {}, 'Fill each (L)'), el('th', {}, ''))), packRows)),
-    el('div', { style: 'margin:6px 0' }, el('button', { type: 'button', class: 'secondary', onclick: () => addPackRow() }, '+ Add row')),
+    mayChange() && el('div', { style: 'margin:6px 0' }, el('button', { type: 'button', class: 'secondary', onclick: () => addPackRow() }, '+ Add row')),
     preResult('IBCs produced', ibcT), preResult('Total packed', packedT)],
     async () => {
       await api('PUT', '/preproc/' + id + '/packaging', { rows: rowCtl.map(c => ({ container: c.sel.value, qty: preNumOf(c.qty), litresEach: preNumOf(c.fill) })) });
@@ -10501,6 +10535,7 @@ async function openSampleLabels(run) {
   };
   const section = (title, ...kids) => el('div', { class: 'perm-box' }, el('div', { class: 'perm-title' }, title), ...kids);
   async function saveSettings() {
+    if (!mayChange()) return;                       // KW-115: the labels print with what is chosen here; the settings kept on the run stay as they are
     await api('PUT', '/production/' + run.id + '/sample-label-settings', { points: rows.map(r => ({ id: r.pt.id, labelType: r.type.value, numbered: r.numbered.checked, labelName: nameOf(r) })) });
     if (remember.checked) {
       const names = {};
@@ -10512,7 +10547,7 @@ async function openSampleLabels(run) {
     section('Sample points', tbl,
       el('div', { class: 'help', style: 'margin-top:6px' }, el('b', {}, 'Detailed'), ' = run number, name, date and time · ', el('b', {}, 'Simplified'), ' = “' + lotSimplified + '”, name, date only. ',
         'Tick “Number” to count a point’s labels from 1 (' + lot + '-1, ' + lotSimplified + '-1 …). Change “Labels” for spares. Saving the labels updates each sample’s Sample ID Detailed / Simplified in the catalogues — except samples already on a requisition (🔒), whose IDs are locked.')),
-    section('Options', el('div', { class: 'perm-list' },
+    mayChange() && section('Options', el('div', { class: 'perm-list' },
       option(remember, 'Save these names as the default', 'Use the names above on every run from now on (the Packaging point is “Finished Product” by default).'))),
     section('Preview', el('div', { class: 'help' }, 'The first label of each sample point · ', totalNote, ' · 63.5 × 25.4 mm (2.5 × 1 in), sized to wrap a 50 mL falcon tube.'), preview));
   modal('Print sample labels — ' + lot, body, async () => {
@@ -10520,7 +10555,7 @@ async function openSampleLabels(run) {
     if (!out.length) throw new Error('Tick at least one sample point with one or more labels.');
     await saveSettings();
     printSampleLabels(out);
-  }, 'Print labels', { wide: true, extraLabel: 'Save labels', onExtra: async () => { await saveSettings(); toast('Sample label settings saved'); render(); } });
+  }, 'Print labels', { wide: true, extraLabel: mayChange() ? 'Save labels' : null, onExtra: async () => { await saveSettings(); toast('Sample label settings saved'); render(); } });
 }
 
 function printLabels(labels) {
@@ -10643,6 +10678,12 @@ function editableSelect(opts, id) {
 
 /* ---------------- Modal ---------------- */
 function modal(title, body, onSubmit, submitLabel = 'Save', opts = {}) {
+  if (opts.viewable && !mayChange()) {         // KW-115: the same window to read: every control locked, only Close
+    title = String(title).replace(/^(Edit|Correct) (\S)/, (_m, _w, c) => c.toUpperCase());
+    onSubmit = async () => {}; submitLabel = 'Close';
+    opts = Object.assign({}, opts, { noCancel: true, closeX: undefined, extraLabel: null, onClose: null });
+    lockLogBody(body);
+  }
   const errBox = el('div', { class: 'error' });
   const submitBtn = el('button', {}, submitLabel);
   const actions = el('div', { class: 'modal-actions' });
@@ -10757,7 +10798,7 @@ async function pageAdmin(v) {
     ['Name', 'Email', 'Role', 'Permissions', 'Status', 'Actions'],
     r.users.map(u => [
       u.name, mono(u.email),
-      badge(u.role === 'admin' ? 'hold' : 'on_hand', u.role === 'admin' ? 'Admin' : 'User'),
+      badge(u.role === 'admin' ? 'hold' : u.role === 'viewer' ? 'sold' : 'on_hand', u.role === 'admin' ? 'Admin' : u.role === 'viewer' ? 'View only' : 'User'),
       el('span', {}, u.isProductionManager ? badge('wip', 'Production Mgr') : null, ' ',
         u.isQualityManager ? badge('on_hand', 'Quality Mgr') : null, ' ',
         u.canAmendLog ? badge('hold', 'Log Amender') : null,
@@ -11661,15 +11702,29 @@ function permissionChecklist(prefix, u) {
   return el('div', { class: 'perm-box' }, el('div', { class: 'perm-title' }, 'Permissions'), list,
     el('div', { class: 'perm-note' }, 'Being an administrator does not grant any of these. Every change is logged, and signatures re-ask for the signer’s password.'));
 }
+const USER_ROLES = [['user', 'User'], ['admin', 'Administrator'], ['viewer', 'View only']];
+// KW-115: View only stands alone: choosing it unticks and greys out the permissions (the server refuses the combination too)
+function wireRole(body, prefix) {
+  const role = body.querySelector('#' + prefix + '_role'), boxes = USER_PERMISSIONS.map(([id]) => body.querySelector('#' + prefix + '_' + id));
+  const note = el('div', { class: 'help' }, 'View only: can look at records and documents, and print or export reports, certificates and labels. Cannot enter, change, sign, upload or delete anything, so it cannot be combined with a permission below. Changing it signs the person out.');
+  body.querySelector('.perm-box').before(note);
+  const sync = () => {
+    const view = role.value === 'viewer';
+    note.classList.toggle('hidden', !view);
+    boxes.forEach(cb => { if (view && cb.checked) { cb.checked = false; cb.dispatchEvent(new Event('change')); } cb.disabled = view; });
+  };
+  role.addEventListener('change', sync); sync();
+}
 const permissionValues = (body, prefix) => Object.fromEntries(USER_PERMISSIONS.map(([id, key]) => [key, body.querySelector('#' + prefix + '_' + id).checked]));
 function addUser() {
   const body = el('div', {},
     el('div', { class: 'form-row' }, field('Name', el('input', { id: 'u_name' })),
       field('Email', el('input', { id: 'u_email', type: 'email' }))),
     el('div', { class: 'form-row' }, field('Temporary password', el('input', { id: 'u_pw', value: 'Cascadia123!' })),
-      field('Role', selectFrom('', [['user', 'User'], ['admin', 'Administrator']], null, 'u_role'))),
+      field('Role', selectFrom('', USER_ROLES, null, 'u_role'))),
     permissionChecklist('u'),
     el('div', { class: 'help' }, 'They’ll be required to change this password on first sign-in.'));
+  wireRole(body, 'u');
   modal('Add user', body, async () => {
     await api('POST', '/users', { name: body.querySelector('#u_name').value, email: body.querySelector('#u_email').value, password: body.querySelector('#u_pw').value, role: body.querySelector('#u_role').value,
       ...permissionValues(body, 'u') });
@@ -11680,9 +11735,10 @@ function editUser(u) {
   const body = el('div', {},
     el('div', { class: 'form-row' },
       field('Name', el('input', { id: 'ue_name', value: u.name })),
-      field('Role', selectFrom('', [['user', 'User'], ['admin', 'Administrator']], null, 'ue_role'))),
+      field('Role', selectFrom('', USER_ROLES, null, 'ue_role'))),
     permissionChecklist('ue', u));
   body.querySelector('#ue_role').value = u.role;
+  wireRole(body, 'ue');
   modal('Edit ' + u.email, body, async () => {
     await api('PUT', '/users/' + u.id, { name: body.querySelector('#ue_name').value, role: body.querySelector('#ue_role').value,
       ...permissionValues(body, 'ue') });

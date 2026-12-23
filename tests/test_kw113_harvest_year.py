@@ -145,7 +145,7 @@ def test_feedstock_inventory_is_grouped_searchable_and_can_be_a_plain_list():
     assert "sp.kids.forEach(g => host.append(farmCard(g)));" in JS and "const wrap = toteTable(rows, true, keepScroll);" in JS
     assert "filter(([k, f]) => k !== 'status' && f && f.length)" in JS                          # the Status filter never opens a card
     assert "some(c => c.open) ? 'Collapse all' : 'Expand all'" in JS and "year.kids.length > 1" not in JS         # every year names its species
-    assert "const toteSelectable = t => t.status === 'in_stock' || t.status === 'hold';" in JS                # one rule for every box: a tote, a card, select all
+    assert "const toteSelectable = t => mayChange() && (t.status === 'in_stock' || t.status === 'hold');" in JS                # one rule for every box: a tote, a card, select all
     assert "if (item.status === 'wip') return el('input', { type: 'checkbox', class: 'rowcheck', disabled: 'disabled'" in JS
     assert "[t.lot, yearSite(t), speciesName(t.species), t.location || ''].join(' ')" in JS and ".every(w => text.includes(w))" in JS
     # one rule for the kilograms above the table and on the headings, so the groups add up to the total

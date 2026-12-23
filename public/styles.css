@@ -1076,3 +1076,6 @@ html[data-theme="dark"] .modal iframe { color-scheme: light; }
 .report-tree .report-head.lvl-0 td { background: var(--bg-eef3f2); color: var(--accent-text); font-weight: 700; }
 .report-neg { color: var(--danger); }
 .report-missing { color: var(--muted); font-style: italic; }
+/* KW-115: View only */
+.badge.view-only { background: var(--bg-eceff0); color: var(--accent-text); }
+.view-locked .section-save, .view-locked .icon-btn.add, .view-locked .icon-btn.remove { display: none; }

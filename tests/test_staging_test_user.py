@@ -80,6 +80,18 @@ def test_a_restore_switches_its_permissions_off_again(staging):
     assert_no_permissions(find(fresh))
 
 
+def test_a_view_only_test_user_is_an_ordinary_user_again_after_a_restore(staging):
+    """KW-115: View only is a role like the others: it can be tried on staging, and a restore puts the account back."""
+    admin = staging.admin_client()
+    admin.put("/api/users/%d" % find(admin)[0]["id"], {"role": "viewer"}).raise_for_status()
+    assert sign_in(staging).post("/api/customers", {"name": "No"}).status == 403
+    r = admin.post_bytes("/api/admin/restore", admin.get("/api/admin/backup?full=1").body)
+    assert r.status == 200, r.text
+    fresh = staging.client()
+    assert fresh.login("admin@test.local", PASSWORD).status == 200
+    assert_no_permissions(find(fresh))
+
+
 @pytest.mark.parametrize("env", [{}, {"KELP_ERP_ENV": "production"}, {"KELP_ERP_ENV": "development"}], ids=["default", "production", "development"])
 def test_other_servers_never_create_it(env):
     """On a new database and on an existing one, even if the staging password was set there by mistake."""

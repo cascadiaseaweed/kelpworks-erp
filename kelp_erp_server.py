@@ -8796,6 +8796,20 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             raise ApiError(400, "Invalid JSON body")
 
+    # KW-115: a "View only" person (users.role = 'viewer') sees what an ordinary user sees and changes nothing. EVERY request that is not a GET is refused here, the
+    # one place each signed-in request passes, so a route added later is refused without anyone remembering it. These are the only exceptions: their own password and
+    # theme, and background calls that store no record.
+    VIEW_ONLY_ALLOWED = {("POST", "/api/auth/download-token"), ("POST", "/api/presence"), ("POST", "/api/activity"),
+                         ("POST", "/api/me/password"), ("PUT", "/api/me/theme")}
+
+    def _enforce_view_only(self, conn, row):
+        if row["role"] != "viewer":
+            return
+        if self.command == "GET":
+            conn.execute("PRAGMA query_only=ON")                  # reading can never write either, whatever the page does (every request has its own connection)
+        elif (self.command, urlparse(self.path).path) not in self.VIEW_ONLY_ALLOWED:
+            raise ApiError(403, "Your account is View only: you can look at records and print reports, but you cannot make changes.", "view_only")
+
     def _user_from_token(self, conn, token, scope=""):
         """The user a token belongs to, or an ApiError. Rejects an expired / forged token, a token from before the user's last password change
         or deactivation (token_version), a deactivated user, and a token of the wrong kind (a session token where a download token is needed, or the reverse)."""
@@ -8815,6 +8829,7 @@ class Handler(BaseHTTPRequestHandler):
             minutes = float(get_setting_value(conn, "idle_timeout_minutes", 30) or 0)
             if idle_check((row["id"], payload.get("exp")), minutes, touch=urlparse(self.path).path != "/api/auth/download-token"):
                 raise ApiError(401, "You were signed out after %g minutes without activity. Sign in again; anything you had open was saved." % minutes, "idle_timeout")
+        self._enforce_view_only(conn, row)
         return row
 
     def _auth(self, conn):
@@ -10201,6 +10216,17 @@ class Handler(BaseHTTPRequestHandler):
             " VALUES (?,?,?,?,?,?,?)",
             (uid, email, perm, old, new, actor["name"] if actor else None, now_iso()))
 
+    USER_ROLES = ("user", "admin", "viewer")
+    USER_FLAGS = (("isProductionManager", "is_production_manager", "Production Manager"),
+                  ("isQualityManager", "is_quality_manager", "Quality Manager"),
+                  ("canAmendLog", "can_amend_log", "Production Log Amender"))
+
+    def _check_view_only_flags(self, role, flags):
+        """KW-115: View only stands alone. `flags` = {column: 0 | 1} as they would be after the save."""
+        held = [name for _key, col, name in self.USER_FLAGS if flags.get(col)]
+        if role == "viewer" and held:
+            raise ApiError(400, "A View only user cannot also be %s. Take that permission away first, or choose another role." % " or ".join(held))
+
     def _active_admin_count(self, conn, exclude_id=None):
         return conn.execute(
             "SELECT COUNT(*) c FROM users WHERE role='admin' AND active=1 AND id!=?",
@@ -10228,7 +10254,7 @@ class Handler(BaseHTTPRequestHandler):
                 name = (d.get("name") or "").strip()
                 email = (d.get("email") or "").strip().lower()
                 pw = d.get("password") or ""
-                role = "admin" if d.get("role") == "admin" else "user"
+                role = d.get("role") if d.get("role") in self.USER_ROLES else "user"
                 if not name or not email:
                     raise ApiError(400, "Name and email are required")
                 if "@" not in email:
@@ -10240,11 +10266,12 @@ class Handler(BaseHTTPRequestHandler):
                 must_change = 0 if d.get("mustChange") is False else 1
                 pm, qm = int(bool(d.get("isProductionManager"))), int(bool(d.get("isQualityManager")))
                 am = int(bool(d.get("canAmendLog")))
+                self._check_view_only_flags(role, {"is_production_manager": pm, "is_quality_manager": qm, "can_amend_log": am})
                 cur = conn.execute(
                     "INSERT INTO users (name,email,password_hash,role,must_change_password,active,created_at,"
                     "is_production_manager,is_quality_manager,can_amend_log) VALUES (?,?,?,?,?,1,?,?,?,?)",
                     (name, email, hash_password(pw), role, must_change, now_iso(), pm, qm, am))
-                for perm, val in (("Production Manager", pm), ("Quality Manager", qm), ("Production Log Amender", am)):
+                for perm, val in (("Production Manager", pm), ("Quality Manager", qm), ("Production Log Amender", am), ("View only", int(role == "viewer"))):
                     if val:
                         self._log_permission(conn, cur.lastrowid, email, perm, 0, 1, user)
                 return {"users": self._users(conn)}
@@ -10268,22 +10295,24 @@ class Handler(BaseHTTPRequestHandler):
             if len(seg) == 3 and method == "PUT":
                 d = self._body_json()
                 new_role = d.get("role", target["role"])
-                new_role = "admin" if new_role == "admin" else "user"
+                new_role = new_role if new_role in self.USER_ROLES else "user"
                 new_active = int(bool(d.get("active", target["active"])))
+                self._check_view_only_flags(new_role, {col: int(bool(d[key] if key in d else target[col])) for key, col, _name in self.USER_FLAGS})
+                view_changed = (new_role == "viewer") != (target["role"] == "viewer")       # KW-115: their open sessions end, so the screens match the new access
                 # Never strip the last active admin.
                 demoting = target["role"] == "admin" and (new_role != "admin" or not new_active)
                 if demoting and self._active_admin_count(conn, exclude_id=uid) == 0:
                     raise ApiError(400, "There must be at least one active administrator")
                 conn.execute("UPDATE users SET name=?, role=?, active=?, token_version=token_version+? WHERE id=?",
                              ((d["name"].strip() if d.get("name") else target["name"]),
-                              new_role, new_active, 1 if (target["active"] and not new_active) else 0, uid))
-                if new_role != target["role"]:
+                              new_role, new_active, 1 if view_changed or (target["active"] and not new_active) else 0, uid))
+                if view_changed:
+                    self._log_permission(conn, uid, target["email"], "View only", int(target["role"] == "viewer"), int(new_role == "viewer"), user)
+                if (new_role == "admin") != (target["role"] == "admin"):
                     self._log_permission(conn, uid, target["email"], "Administrator role", int(target["role"] == "admin"), int(new_role == "admin"), user)
                 if new_active != int(target["active"] or 0):
                     self._log_permission(conn, uid, target["email"], "Account active", int(target["active"] or 0), new_active, user)
-                for key, col, perm in (("isProductionManager", "is_production_manager", "Production Manager"),
-                                       ("isQualityManager", "is_quality_manager", "Quality Manager"),
-                                       ("canAmendLog", "can_amend_log", "Production Log Amender")):
+                for key, col, perm in self.USER_FLAGS:
                     if key in d:
                         new_v = int(bool(d[key]))
                         if new_v != int(target[col] or 0):

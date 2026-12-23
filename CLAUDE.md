@@ -99,6 +99,12 @@ for `main` so a red run blocks the merge.
 - **Auth:** PBKDF2 password hashing + HMAC-signed bearer tokens (`make_token` /
   `read_token`). `_auth()` loads the user row; `_require_admin()` gates admin
   routes. Users have `role` (admin/user), `active`, `must_change_password`.
+- **View only** (KW-115; tests in `tests/test_view_only_user.py`, `tests/test_view_only_screens.py`). `users.role = 'viewer'` (Admin > Users > Role; no new column): sees what an ordinary user sees, prints and exports, changes nothing. **The server is
+  the control**: `_enforce_view_only`, called by `_user_from_token` for every signed-in request, answers 403 `view_only` to anything that is not a GET unless it is on `VIEW_ONLY_ALLOWED` (download token, presence, activity, own password, own theme), and
+  puts a GET's connection on `PRAGMA query_only`, so **a GET must not write** (it would fail for this role; the test compares every address the app reads with an ordinary user's answer). It cannot be combined with a manager / amender flag
+  (`_check_view_only_flags`, 400), a change to or from it bumps `token_version` (signed out) and is a "View only" line in `user_permission_log`. **Screens**: ask `mayChange()` ON THE LINE that offers a change; a window worth reading takes
+  `modal(..., { viewable: true })` (same window, every control locked by `lockLogBody`, only Close); automatic fills, autosave and presence do nothing for this role. `tests/test_view_only_screens.py` finds every function that sends a change and fails for a
+  place that opens one without asking; a page or window a View only user opens that gains a change call must be looked at and its number updated in `MIXED`.
 - **Routing:** everything is under `_route()`. JSON in/out via `_send_json` /
   `_body_json`. Binary responses (attachment download, `/api/reports/xlsx`) are
   handled specially in `do_GET` and authenticate via the `Authorization` header

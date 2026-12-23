@@ -106,4 +106,4 @@ def test_the_screens():
     assert "(vol - est) / est * 100" not in flat and "separation_liquid_variance_flag_pct" not in flat
     assert "'Separation: total recovered liquid volume'" in flat and "recovered liquid volume vs estimate" not in flat
     # KW-104: a blank weight starts at 0 -- only for a run held to the newer rules, and a saved weight is never replaced
-    assert "if (values.liquidWeightKg != null) liquidWtInp.value = formatQcValue(values.liquidWeightKg, 2); else if (v2) liquidWtInp.value = '0';" in flat
+    assert "if (values.liquidWeightKg != null) liquidWtInp.value = formatQcValue(values.liquidWeightKg, 2); else if (v2 && mayChange()) liquidWtInp.value = '0';" in flat
