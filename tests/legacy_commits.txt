@@ -88,3 +88,4 @@ a4f2080  2026-12-14  Inventory item windows in headed sections by kind of item; 
 dce887e  2026-12-22  Correct a shipment after it was created: units, lots and ship date; finished goods in the Ending Balance Report count from the ship date (KW-114) (PR 164) merged to main and live
 451f230  2026-12-22  Put stock back in a lot after a mistaken stocktake count; Inventory Items refreshes after a lot correction (KW-112) (PR 168) merged to main and live
 e00bb16  2026-12-23  Harvest year on feedstock, Feedstock Inventory grouped by year, species and farm, Ending Balance Report by harvest year (KW-113) (PR 170) merged to main and live
+95a85fd  2026-12-23  Test user on the staging server only, with every permission off (KW-116) (PR 172) merged to main and live
