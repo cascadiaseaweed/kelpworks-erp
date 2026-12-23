@@ -42,7 +42,7 @@ CLEAR = {
     "lab_results", "library_inbox", "library_scans", "location_moves", "loss_report_steps", "loss_reports", "lot_uses", "preproc_batches", "preproc_inputs", "preproc_packaging", "production_runs",
     "qc_field_log", "qc_logs", "receipt_attachments", "receipt_log", "release_events", "requisition_samples", "run_amendments", "run_attachments", "run_dilution_passes", "run_dilutions",
     "run_edits", "run_inputs", "run_label_commits", "run_note_images", "run_notes", "run_packaging_commits", "run_packaging_entries", "run_reagent_commits", "run_revisions",
-    "run_sample_points", "run_separation_solids", "sample_cart", "sample_events", "samples", "shipment_lines", "shipment_log", "shipments", "supplier_documents", "tote_attachments", "tote_lots",
+    "run_sample_points", "run_separation_solids", "sample_cart", "sample_events", "samples", "shipment_lines", "shipment_log", "shipments", "site_metals_records", "site_metals_results", "supplier_documents", "tote_attachments", "tote_lots",
     "tote_ph_log", "tote_stability_log",
 }
 # folders inside a backup: configuration files are kept, uploaded documents and photos belong to the records
