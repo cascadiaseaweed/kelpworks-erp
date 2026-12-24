@@ -6091,7 +6091,7 @@ function siteMetalsRunBox(view, notice) {
     el('div', { class: 'help' }, 'A site analysis is not a result of this lot. The run’s own heavy-metals results come first: a failed one always blocks release.'));
 }
 async function openSiteMetals() {
-  const body = el('div', {});
+  const body = el('div', {}), opened = new Set();          // the cards opened by hand stay open when the list is redrawn
   async function draw() {
     const d = await api('GET', '/site-metals'), isQM = d.canSign;
     body.innerHTML = '';
@@ -6100,13 +6100,38 @@ async function openSiteMetals() {
     if (!(d.applicationRate > 0)) body.append(...redLines(['The product application rate is not set (Calculations page), so heavy metals cannot be judged and no record can be approved.']));
     if (isQM) body.append(el('div', { style: 'margin:8px 0' }, el('button', { type: 'button', onclick: () => newSiteMetals(d, null, draw) }, '+ New site metals record')));
     else body.append(el('div', { class: 'help' }, 'Only a Quality Manager can approve or withdraw a record.'));
-    // Grouped by site, then species, newest harvest year first (the server's order): a site or species name is written once, on the first row of its group.
-    const starts = (i, ...keys) => !i || keys.some(k => d.sources[i][k] !== d.sources[i - 1][k]);
-    body.append(d.sources.length ? table(['Site', 'Species', 'Harvest year', 'Status', 'Review by', 'Report', 'Report date', 'Runs waiting', ''],
-      d.sources.map((s, i) => [starts(i, 'site') ? el('b', {}, siteName(s.site)) : '', starts(i, 'site', 'species') ? speciesName(s.species) : '', String(s.year), el('div', {}, siteMetalsBadge(s), ...redLines(s.warnings).map(n => { n.style.whiteSpace = 'normal'; n.style.maxWidth = '340px'; return n; })), s.record && s.record.reviewDate || '—',
-        siteReportLink(s.record), s.record ? s.record.reportDate : '—', s.waiting.length ? el('div', { style: 'white-space:normal;max-width:150px' }, s.waiting.map(w => w.run).join(', ')) : '—',
-        el('button', { type: 'button', class: 'secondary', onclick: () => openSiteMetalsSource(s, d, draw) }, 'Open')]), [false, false, false, false, false, false, false, false, false])
-      : el('div', { class: 'help' }, 'No feedstock has been checked in yet.'));
+    // Laid out like Feedstock Inventory's Grouped view: a heading per harvest year (newest first), a title per species, one card per site that opens to its details.
+    if (!d.sources.length) { body.append(el('div', { class: 'help' }, 'No feedstock has been checked in yet.')); return; }
+    const by = (rows, key) => { const m = new Map(); rows.forEach(s => m.set(key(s), (m.get(key(s)) || []).concat(s))); return [...m]; };
+    const totals = rows => rows.length + (rows.length === 1 ? ' site' : ' sites') + ' · ' + rows.filter(s => s.ok).length + ' approved';
+    const cards = [];
+    const foldBtn = el('button', { type: 'button', class: 'ghost sc-fold', onclick: () => { const open = !cards.some(c => c.open); cards.forEach(c => { c.open = open; }); syncFold(); } });
+    const syncFold = () => { foldBtn.textContent = cards.some(c => c.open) ? 'Collapse all' : 'Expand all'; };
+    const siteCard = s => {
+      const key = [s.year, s.species, s.site].join('|'), warns = (s.warnings || []).length;
+      const card = el('details', { class: 'run-row stab-card' },
+        el('summary', {}, el('span', { class: 'rr-lot' }, s.year + ' ' + siteName(s.site)), siteMetalsBadge(s),
+          el('span', { class: 'rr-sku muted' }, s.record ? 'Report ' + s.record.reportNumber + (s.record.reviewDate ? ' · review by ' + s.record.reviewDate : '') : 'No report yet'),
+          el('span', { class: 'rr-flags' }, warns ? el('span', { style: 'color:var(--danger);font-weight:600' }, '⚠ ' + warns + (warns === 1 ? ' warning' : ' warnings')) : null,
+            s.waiting.length ? badge('pending_release', s.waiting.length + (s.waiting.length === 1 ? ' run waiting' : ' runs waiting')) : null)),
+        el('div', { class: 'rr-body' }, ...redLines(s.warnings),
+          el('div', { class: 'summary-line' }, el('span', {}, 'Report: ', siteReportLink(s.record)), sl('Report date', s.record ? s.record.reportDate : '—'), sl('Review by', s.record && s.record.reviewDate || '—'),
+            sl('Runs waiting', s.waiting.length ? s.waiting.map(w => w.run).join(', ') : '—')),
+          el('div', { style: 'margin:8px 0' }, el('button', { type: 'button', class: 'secondary', onclick: () => openSiteMetalsSource(s, d, draw) }, 'Open record'))));
+      card.open = opened.has(key);
+      card.addEventListener('toggle', () => { card.open ? opened.add(key) : opened.delete(key); syncFold(); });
+      cards.push(card);
+      return card;
+    };
+    body.append(el('div', { style: 'margin:8px 0' }, foldBtn));
+    by(d.sources, s => String(s.year)).sort((a, b) => newestYearFirst(a[0], b[0])).forEach(([year, inYear]) => {
+      body.append(el('h3', { class: 'month-head' }, year, el('span', { class: 'muted sc-total' }, totals(inYear))));
+      by(inYear, s => speciesName(s.species)).sort((a, b) => a[0].localeCompare(b[0])).forEach(([name, rows]) => {
+        body.append(el('div', { class: 'sc-species-head' }, el('b', {}, name), el('span', { class: 'muted sc-total' }, totals(rows))));
+        rows.sort((a, b) => siteName(a.site).localeCompare(siteName(b.site))).forEach(s => body.append(siteCard(s)));
+      });
+    });
+    syncFold();
   }
   await draw();
   modal('Site metals', body, async () => { if (State.tab === 'release') render(); }, 'Close', { wide: true, xwide: true, noCancel: true });

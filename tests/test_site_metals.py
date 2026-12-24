@@ -207,7 +207,7 @@ def test_an_overdue_record_blocks_new_releases_but_holds_nothing(srv, people):
     rec = approve(people, "SGR", "SL", "S-400")
     done, waiting = reviewed_run(srv, people, ("SGR", "SL")), reviewed_run(srv, people, ("SGR", "SL"))
     assert release(people, done).status == 200
-    sql(srv, "UPDATE site_metals_records SET review_date=? WHERE id=?", (ago(1), rec))         # time passes
+    sql(srv, "UPDATE site_metals_records SET review_date=? WHERE id=?", (ago(2), rec))         # time passes
     r = release(people, waiting)
     assert r.status == 409 and "past its review date" in r.json["error"]
     assert source(people, "SGR", "SL")["state"] == "overdue"
@@ -388,7 +388,7 @@ def test_the_metals_sample_is_optional_only_while_every_source_is_approved(srv, 
     from factories import feedstock_detail
     body = {"sku": "KELPIVEX", "toteIds": ids, "feedstockDetails": {str(t): feedstock_detail() for t in ids}, "runDate": "2026-05-04", "operators": "NW", "location": "Port Edward Facility"}
     review = sql(srv, "SELECT review_date FROM site_metals_records WHERE id=?", (rec,))[0][0]
-    sql(srv, "UPDATE site_metals_records SET review_date=? WHERE id=?", (ago(1), rec))
+    sql(srv, "UPDATE site_metals_records SET review_date=? WHERE id=?", (ago(2), rec))
     r = admin.post("/api/production/drafts/%d/finalize" % rid, body)
     assert r.status == 400 and "Metals & Nutrients" in r.json["error"], r.text                # the approval lapsed while the run was being logged
     sql(srv, "UPDATE site_metals_records SET review_date=? WHERE id=?", (review, rec))
