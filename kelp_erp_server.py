@@ -225,6 +225,11 @@ SETTINGS_DEFAULTS = [
      "Kilograms of product applied per hectare in one application. A heavy-metal result (mg/kg) is converted to a loading on the Certificate of Analysis: kg metal/ha = mg/kg x this rate x Application periods / 1,000,000, and judged against the kg/ha specification. 0 = not set (metals are listed but not judged)."),
     ("coa_application_periods", 1, "Certificate of Analysis: application periods",
      "Number of applications the metal loading accumulates over (a multiplier on the kg metal/ha: loading = mg/kg x application rate x this / 1,000,000). 1 = a single application."),
+    ("site_metals_review_months", 12, "Site metals records: review interval (months)",
+     "How long the approved heavy-metals analysis of a site, species and harvest year counts for new releases: its review date is the lab report date plus this many months (a Quality Manager may set an earlier date, not a later one). "
+     "After the review date the record stops counting for NEW releases; product already released is not affected."),
+    ("site_metals_warning_days", 30, "Site metals records: due-soon warning (days)",
+     "Product Release > Site metals marks a record as due soon when its review date is this many days away or less."),
     ("qc_chart_sigma", 3, "Control charts: sigma multiplier",
      "Recommended control limits = mean +/- this many standard deviations, the standard deviation estimated from the average moving range (MRbar / 1.128). 3 is the usual choice."),
     ("qc_chart_min_n_provisional", 8, "Control charts: points needed for provisional limits",
@@ -1508,7 +1513,7 @@ CREATE TABLE IF NOT EXISTS release_events (
     run_id       INTEGER NOT NULL,
     event_type   TEXT NOT NULL,     -- submitted | review_approved | review_returned | resubmitted |
                                     -- released | release_rejected | reopened | voided | legacy_release |
-                                    -- fg_lot_edited | shipment_corrected | lab_result_hold | loss_opened | loss_confirmed | loss_closed (KW-99, run_id 0 when the report has no run)
+                                    -- fg_lot_edited | shipment_corrected | lab_result_hold | loss_opened | loss_confirmed | loss_closed (KW-99, run_id 0 when the report has no run) | site_metals_approved | site_metals_failed | site_metals_withdrawn (KW-117, run_id 0)
     user_id      INTEGER,
     user_name    TEXT,
     user_email   TEXT,
@@ -1706,6 +1711,49 @@ CREATE TABLE IF NOT EXISTS lab_results (
     voided_at     TEXT, voided_by TEXT, void_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_lab_results_run ON lab_results(run_id);
+
+-- Site metals (KW-117): the heavy-metals analysis of FINISHED EXTRACT made from one site, one species and one harvest year, signed by a Quality Manager. Append-only: a record is never edited or deleted;
+-- a new one for the same site + species + harvest year replaces the one before it (the newest row is the current one). The only thing ever written later is the withdrawal (once). Every signature is a
+-- hash-chained release_events line (site_metals_approved / _failed / _withdrawn, run_id 0) carrying the SHA-256 of the record, its results and its report file.
+CREATE TABLE IF NOT EXISTS site_metals_records (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    site_code        TEXT NOT NULL,
+    species_code     TEXT NOT NULL,
+    harvest_year     INTEGER,                       -- the harvest year of the feedstock the analysis covers (the code always sets it; an additive column, so not NOT NULL)
+    status           TEXT NOT NULL,                 -- approved | failed (what the results showed when it was signed)
+    lab_name         TEXT NOT NULL,
+    report_number    TEXT NOT NULL,
+    report_date      TEXT NOT NULL,
+    sample_ref       TEXT,
+    review_date      TEXT,                          -- last day it counts for a new release (NULL on a failed record)
+    source_run_id    INTEGER REFERENCES production_runs(id),   -- the run whose results were copied (NULL = entered from a report)
+    comment          TEXT,
+    filename         TEXT NOT NULL,                 -- the record's OWN copy of the lab report
+    size             INTEGER,
+    stored_name      TEXT NOT NULL,
+    file_sha256      TEXT NOT NULL,
+    uploaded_by      TEXT,                          -- NULL = copied from the run's document (not a person's upload)
+    uploaded_at      TEXT NOT NULL,
+    signed_by        TEXT NOT NULL,
+    signed_by_id     INTEGER,
+    signed_at        TEXT NOT NULL,
+    withdrawn_at     TEXT,
+    withdrawn_by     TEXT,
+    withdrawn_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_site_metals_source ON site_metals_records(site_code, species_code, id);
+CREATE TABLE IF NOT EXISTS site_metals_results (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    record_id     INTEGER NOT NULL REFERENCES site_metals_records(id),
+    spec_code     TEXT NOT NULL,
+    analyte       TEXT NOT NULL,
+    qualifier     TEXT,
+    value_num     REAL NOT NULL,
+    value_text    TEXT,
+    unit          TEXT NOT NULL,
+    method        TEXT,
+    lab_result_id INTEGER                           -- the run's lab result it was copied from
+);
 
 -- Pre-Processing: coarse-ground feedstock totes are pulled (pick list), shredded to a fine grind,
 -- blended in a tank (solids loading set with dilution water, pH set with citric acid) and packed
@@ -2370,6 +2418,7 @@ STATUS_RULES = [
     ("sop_documents", ("current", "withdrawn", "retired")),
     ("sds_documents", ("current", "withdrawn")),
     ("loss_reports", ("open", "confirmed", "closed")),
+    ("site_metals_records", ("approved", "failed")),
 ]
 
 
@@ -3453,12 +3502,37 @@ def _coa_judge(s, qual, num, text, rate):
     return "pass", loading, ""
 
 
-def coa_evaluate(conn, r):
-    """Conformance of one run's results against the active specifications. Returns {rows, additional, summary}."""
+def coa_metal_factors(conn):
+    """(application rate kg product / ha, application periods) used to judge a heavy metal."""
     rate = float(get_setting_value(conn, "coa_application_rate_kg_ha", 0) or 0)
     periods = float(get_setting_value(conn, "coa_application_periods", 1) or 1)
-    if periods <= 0:
-        periods = 1.0
+    return rate, (periods if periods > 0 else 1.0)
+
+
+def coa_metal_judge(s, qualifier, num, unit, rate, periods):
+    """One heavy-metal result against its kg/ha limit -> (status, loading or None, loading text, note). The ONE rule for a run's own result and for a site metals record (KW-117)."""
+    f = COA_PPM_FACTORS.get((unit or "").strip().lower())
+    if f is None or num is None:
+        return "review", None, "", "Unit not recognised"
+    if rate <= 0 or s["max_val"] is None:
+        return "not_evaluated", None, "", "Application rate not set" if rate <= 0 else "Limit not set"
+    # loading (kg metal / ha) = mg/kg x application rate (kg product / ha) x application periods / 1e6
+    loading, mx, note = num * f * rate * periods / 1e6, s["max_val"], ""
+    if qualifier == ">":
+        status = "fail" if loading >= mx else "review"
+    elif qualifier == "<":
+        # "below the detection limit": proves compliance only when the detection limit is itself within the limit
+        status = "pass" if loading <= mx else "review"
+        if status == "review":
+            note = "Detection limit is above the specification limit"
+    else:
+        status = "pass" if loading <= mx else "fail"
+    return status, loading, coa_loading_text(loading, qualifier), note
+
+
+def coa_evaluate(conn, r):
+    """Conformance of one run's results against the active specifications. Returns {rows, additional, summary}."""
+    rate, periods = coa_metal_factors(conn)
     latest, additional = {}, []
     for x in conn.execute("SELECT * FROM lab_results WHERE run_id=? AND voided_at IS NULL ORDER BY id", (r["id"],)):
         if x["spec_code"]:
@@ -3483,25 +3557,7 @@ def coa_evaluate(conn, r):
                              "enteredAt": x["entered_at"], "unit": x["unit"], "sampleRef": x["sample_ref"]}
             row["resultText"] = coa_result_text(x) + ((" " + x["unit"]) if x["unit"] and x["value_num"] is not None else "")
             if s["basis"] == "metal":
-                f = COA_PPM_FACTORS.get((x["unit"] or "").strip().lower())
-                if f is None or x["value_num"] is None:
-                    row["status"], row["note"] = "review", "Unit not recognised"
-                elif rate <= 0 or s["max_val"] is None:
-                    row["status"], row["note"] = "not_evaluated", "Application rate not set" if rate <= 0 else "Limit not set"
-                else:
-                    # loading (kg metal / ha) = mg/kg x application rate (kg product / ha) x application periods / 1e6
-                    loading = x["value_num"] * f * rate * periods / 1e6
-                    mx = s["max_val"]
-                    row["loading"], row["loadingText"] = loading, coa_loading_text(loading, x["qualifier"])
-                    if x["qualifier"] == ">":
-                        row["status"] = "fail" if loading >= mx else "review"
-                    elif x["qualifier"] == "<":
-                        # "below the detection limit": proves compliance only when the detection limit is itself within the limit
-                        row["status"] = "pass" if loading <= mx else "review"
-                        if row["status"] == "review":
-                            row["note"] = "Detection limit is above the specification limit"
-                    else:
-                        row["status"] = "pass" if loading <= mx else "fail"
+                row["status"], row["loading"], row["loadingText"], row["note"] = coa_metal_judge(s, x["qualifier"], x["value_num"], x["unit"], rate, periods)
             else:
                 row["status"] = _coa_judge(s, x["qualifier"] or "", x["value_num"], x["value_text"], rate)[0]
         row["tested"] = row["status"] is not None
@@ -3520,11 +3576,251 @@ def coa_evaluate(conn, r):
 RELEASE_RULE_TEXT = {"pass": "Must pass", "min": "Must be at or above the lower limit"}
 
 
+# ---- Site metals (KW-117): heavy metals approved once per source = site + species + harvest year -----------------------------------------------------------------------------------------------------
+# The metals category of the release gate is met by the run's OWN passing results, or by an approved, passing, in-date site metals record for EVERY source in its accepted feedstock.
+# The state of a source is always worked out from its newest record, never stored: approved | overdue (past its review date: no new release, released product unaffected) | not_passing (approved,
+# but its results do not pass today's limits / application rate: no new release) | failed | withdrawn (both stop it at once and hold unsold released product) | none.
+SITE_METALS_BLOCKED = ("failed", "withdrawn")
+SITE_METALS_LABELS = {"approved": "Approved", "overdue": "Review overdue", "not_passing": "Does not meet the current limits", "failed": "FAILED", "withdrawn": "Withdrawn", "none": "No record"}
+SITE_METALS_EVENTS = ("site_metals_approved", "site_metals_failed", "site_metals_withdrawn")
+METALS_SAMPLE = "Metals & Nutrients"
+
+
+def site_metals_specs(conn):
+    return conn.execute("SELECT * FROM coa_specs WHERE grp=? AND basis='metal' ORDER BY sort, code", (CONDITIONAL_CATEGORY,)).fetchall()
+
+
+def source_label(conn, site, species, year):
+    """'2026 James Island, Sugar Kelp': the harvest year first, as everywhere a site is listed (KW-113)."""
+    a = conn.execute("SELECT name FROM sites WHERE code=?", (site,)).fetchone()
+    b = conn.execute("SELECT name, common FROM species WHERE code=?", (species,)).fetchone()
+    return "%s %s, %s" % (year or NO_HARVEST_YEAR, a["name"] if a and a["name"] else site, (b["common"] or b["name"]) if b else species)
+
+
+def tote_metal_sources(conn, tote_id, _seen=None):
+    """(set of (site, species, harvest year), [lots whose origin is not known]) of one tote. A tote made in Pre-Processing is traced to the totes that went into it, however deep."""
+    seen = _seen if _seen is not None else set()
+    if tote_id in seen:
+        return set(), []
+    seen.add(tote_id)
+    t = conn.execute("SELECT id, lot_number, site_code, species_code, checkin_date, preproc_batch_id FROM tote_lots WHERE id=?", (tote_id,)).fetchone()
+    if not t:
+        return set(), ["tote %s" % tote_id]
+    if t["preproc_batch_id"]:
+        kids = [x["tote_lot_id"] for x in conn.execute("SELECT tote_lot_id FROM preproc_inputs WHERE batch_id=?", (t["preproc_batch_id"],))]
+        if not kids:
+            return set(), [t["lot_number"]]
+        pairs, unknown = set(), []
+        for k in kids:
+            p, u = tote_metal_sources(conn, k, seen)
+            pairs |= p
+            unknown += u
+        return pairs, unknown
+    year = harvest_year_of(t["checkin_date"])
+    if not t["site_code"] or not t["species_code"] or not year or "MIX" in (t["site_code"], t["species_code"]):
+        return set(), [t["lot_number"]]
+    return {(t["site_code"], t["species_code"], year)}, []
+
+
+def run_accepted_totes(conn, run):
+    """Ids of the totes a run is made of: the accepted run inputs, and for a run still being logged also the totes selected but not yet committed. A rejected tote never counts."""
+    rows = conn.execute("SELECT tote_lot_id, decision FROM run_inputs WHERE run_id=?", (run["id"],)).fetchall()
+    out = [x["tote_lot_id"] for x in rows if x["decision"] != "rejected"]
+    if run["status"] == "draft":
+        try:
+            dd = json.loads(run["draft_data"]) if run["draft_data"] else {}
+        except ValueError:
+            dd = {}
+        details = dd.get("feedstockDetails") or {}
+        known = {x["tote_lot_id"] for x in rows}
+        for t in dd.get("toteIds") or []:
+            if int(t) not in known and ((details.get(str(t)) or {}).get("decision") or "") != "rejected":
+                out.append(int(t))
+    return out
+
+
+def site_metals_hash(conn, rec):
+    """SHA-256 of a record as it was signed: every stored column except the later withdrawal, plus its results."""
+    r = {k: rec[k] for k in rec.keys() if not k.startswith("withdrawn_") and not (k == "harvest_year" and rec[k] is None)}
+    rows = [dict(x) for x in conn.execute("SELECT * FROM site_metals_results WHERE record_id=? ORDER BY id", (rec["id"],))]
+    return hashlib.sha256(_canon({"record": r, "results": rows}).encode("utf-8")).hexdigest()
+
+
+def site_metals_results(conn, record_id):
+    """{spec code: the record's result with its judgement against TODAY's limits and application rate}."""
+    rate, periods = coa_metal_factors(conn)
+    specs = {x["code"]: x for x in site_metals_specs(conn)}
+    out = {}
+    for x in conn.execute("SELECT * FROM site_metals_results WHERE record_id=? ORDER BY id", (record_id,)):
+        sp = specs.get(x["spec_code"])
+        st, _loading, ltext, note = coa_metal_judge(sp, x["qualifier"], x["value_num"], x["unit"], rate, periods) if sp else ("review", None, "", "No longer a test")
+        out[x["spec_code"]] = {"code": x["spec_code"], "name": x["analyte"], "resultText": coa_result_text(x) + " " + x["unit"], "method": x["method"], "status": st, "note": note,
+                               "loadingText": ltext, "specText": coa_spec_text(sp) if sp else "-"}
+    return out
+
+
+def site_metals_state(conn, site, species, year):
+    """The current standing of one source -> {site, species, year, label, state, stateLabel, ok, reason, record (row) or None, results}."""
+    rec = conn.execute("SELECT * FROM site_metals_records WHERE site_code=? AND species_code=? AND harvest_year=? ORDER BY id DESC LIMIT 1", (site, species, year)).fetchone()
+    label = source_label(conn, site, species, year)
+    out = {"site": site, "species": species, "year": year, "label": label, "state": "none", "ok": False, "record": rec, "results": {}, "reason": "%s has no approved site metals record" % label}
+    if rec:
+        out["results"] = site_metals_results(conn, rec["id"])
+        missing = [x["name"] for x in site_metals_specs(conn) if x["code"] not in out["results"]]
+        bad = [x["name"] for x in out["results"].values() if x["status"] != "pass"]
+        what = "%s: site metals record %s (%s)" % (label, rec["report_number"], rec["report_date"])
+        if rec["withdrawn_at"]:
+            out["state"], out["reason"] = "withdrawn", "%s was WITHDRAWN on %s: %s" % (what, rec["withdrawn_at"][:10], rec["withdrawn_reason"])
+        elif rec["status"] == "failed":
+            out["state"], out["reason"] = "failed", "%s FAILED%s" % (what, (" (" + ", ".join(bad) + ")") if bad else "")
+        elif (rec["review_date"] or "") < today_iso():
+            out["state"], out["reason"] = "overdue", "%s is past its review date (%s)" % (what, rec["review_date"])
+        elif bad or missing:
+            out["state"], out["reason"] = "not_passing", "%s does not meet today's limits (%s)" % (what, ", ".join(bad + missing))
+        else:
+            out["state"], out["ok"], out["reason"] = "approved", True, ""
+    out["stateLabel"] = SITE_METALS_LABELS[out["state"]]
+    return out
+
+
+def site_metals_for_totes(conn, tote_ids):
+    """What the site metals records say about a set of totes -> {sources, untraced, covered, blocked, reason}. covered = every source is known and approved; blocked = those that failed or were withdrawn."""
+    pairs, unknown = set(), []
+    for t in dict.fromkeys(tote_ids):
+        p, u = tote_metal_sources(conn, t)
+        pairs |= p
+        unknown += u
+    sources = [site_metals_state(conn, a, b, y) for a, b, y in sorted(pairs)]
+    unknown = sorted(set(unknown))
+    reasons = [x["reason"] for x in sources if not x["ok"]]
+    if unknown:
+        reasons.append("the site, species and harvest year of %s cannot be traced" % ", ".join(unknown))
+    if not sources and not unknown:
+        reasons.append("no accepted feedstock is recorded")
+    return {"sources": sources, "untraced": unknown, "covered": not reasons, "blocked": [x for x in sources if x["state"] in SITE_METALS_BLOCKED], "reason": "; ".join(reasons)}
+
+
+def site_metals_for_run(conn, run):
+    return site_metals_for_totes(conn, run_accepted_totes(conn, run))
+
+
+def site_metals_record_public(conn, rec):
+    return {"id": rec["id"], "site": rec["site_code"], "species": rec["species_code"], "year": rec["harvest_year"], "label": source_label(conn, rec["site_code"], rec["species_code"], rec["harvest_year"]), "status": rec["status"],
+            "labName": rec["lab_name"], "reportNumber": rec["report_number"], "reportDate": rec["report_date"], "sampleRef": rec["sample_ref"], "reviewDate": rec["review_date"],
+            "sourceRunId": rec["source_run_id"], "comment": rec["comment"], "filename": rec["filename"], "signedBy": rec["signed_by"], "signedAt": rec["signed_at"],
+            "withdrawnAt": rec["withdrawn_at"], "withdrawnBy": rec["withdrawn_by"], "withdrawnReason": rec["withdrawn_reason"]}
+
+
+def site_metals_failed_runs(conn, site, species, year, since=None):
+    """Runs whose accepted feedstock contains this source and whose OWN heavy metals fail now: [{runId, lot, failed}]. `since` = only results entered from that moment on."""
+    out = []
+    for x in conn.execute("SELECT l.run_id, MAX(l.entered_at) at FROM lab_results l JOIN coa_specs c ON c.code=l.spec_code WHERE c.grp=? AND l.voided_at IS NULL GROUP BY l.run_id",
+                          (CONDITIONAL_CATEGORY,)).fetchall():
+        if since and (x["at"] or "") < since:
+            continue
+        run = conn.execute("SELECT * FROM production_runs WHERE id=? AND status='completed'", (x["run_id"],)).fetchone()
+        failed = [y for y in coa_evaluate(conn, run)["rows"] if y["group"] == CONDITIONAL_CATEGORY and y["status"] == "fail"] if run else []
+        if since:
+            failed = [y for y in failed if (y["result"]["enteredAt"] or "") >= since]
+        if failed and any((site, species, year) in tote_metal_sources(conn, t)[0] for t in run_accepted_totes(conn, run)):
+            out.append({"runId": run["id"], "lot": run["processing_lot"], "failed": [y["name"] for y in failed]})
+    return out
+
+
+def site_metals_warnings(conn, state):
+    """Red flags on an approved record that a Quality Manager must look at; none of them suspends it by itself: a run of this source has since failed its own metals, or a result the record was
+    copied from was voided."""
+    rec = state["record"]
+    if not rec or rec["status"] != "approved" or rec["withdrawn_at"]:
+        return []
+    out = ["Run %s, made from this source, FAILED its own heavy metals (%s). Decide whether this record must be withdrawn" % (x["lot"], ", ".join(x["failed"]))
+           for x in site_metals_failed_runs(conn, rec["site_code"], rec["species_code"], rec["harvest_year"], rec["signed_at"])]
+    voided = conn.execute("SELECT l.analyte, l.void_reason FROM site_metals_results r JOIN lab_results l ON l.id=r.lab_result_id WHERE r.record_id=? AND l.voided_at IS NOT NULL ORDER BY l.id", (rec["id"],)).fetchall()
+    if voided:
+        out.append("Run results this record was copied from have been voided since: " + "; ".join("%s (%s)" % (x["analyte"], x["void_reason"]) for x in voided))
+    return out
+
+
+def site_metals_public(conn, view):
+    """The JSON form of site_metals_for_totes."""
+    return {"covered": view["covered"], "reason": view["reason"], "untraced": view["untraced"],
+            "sources": [{"site": x["site"], "species": x["species"], "year": x["year"], "label": x["label"], "state": x["state"], "stateLabel": x["stateLabel"], "ok": x["ok"], "reason": x["reason"],
+                         "record": site_metals_record_public(conn, x["record"]) if x["record"] else None, "warnings": site_metals_warnings(conn, x)} for x in view["sources"]]}
+
+
+def own_metals_pass(conn, run):
+    """Does the run have its OWN full set of passing heavy-metals results? (The metals the release gate asks for; every metal when none has a release rule.) A failure of any metal is a no."""
+    specs = site_metals_specs(conn)
+    need = [x["code"] for x in specs if x["release_rule"]] or [x["code"] for x in specs]
+    rows = {x["code"]: x for x in coa_evaluate(conn, run)["rows"]}
+    return bool(need) and all(rows[c]["result"] and rows[c]["status"] == "pass" for c in need) and not any(rows[x["code"]]["status"] == "fail" for x in specs)
+
+
+def site_metals_problems(conn, run):
+    """Why RELEASED product of this run must be held because of its feedstock's site: a source whose newest record failed or was withdrawn, unless the run has its own full passing results.
+    An overdue or replaced record is not a problem for released product. [] = none."""
+    if run["release_state"] not in ("released", "legacy"):
+        return []
+    blocked = site_metals_for_run(conn, run)["blocked"]
+    if not blocked or own_metals_pass(conn, run):
+        return []
+    return ["Site heavy metals - " + x["reason"] for x in blocked]
+
+
+def metals_sample_notice(conn, run):
+    """'The metals sample is at the lab': information for the release window only, it blocks nothing. None when no such sample was sent or heavy-metals results are on file."""
+    if conn.execute("SELECT 1 FROM lab_results l JOIN coa_specs c ON c.code=l.spec_code WHERE l.run_id=? AND l.voided_at IS NULL AND c.grp=?", (run["id"], CONDITIONAL_CATEGORY)).fetchone():
+        return None
+    reqs = conn.execute("SELECT DISTINCT q.id, q.req_number, q.lab_name, q.created_at FROM samples x JOIN lab_requisitions q ON q.id=x.requisition_id"
+                        " WHERE x.run_id=? AND x.description=? AND x.status='submitted' ORDER BY q.id", (run["id"], METALS_SAMPLE)).fetchall()
+    if not reqs:
+        return None
+    return "Metals sample sent to the lab, results not received: " + "; ".join("%s%s, sent %s" % (q["req_number"], (" to " + q["lab_name"]) if q["lab_name"] else "", (q["created_at"] or "")[:10]) for q in reqs)
+
+
+def _id_tokens(text):
+    """'Lot-053-1' -> ['lot', '53', '1']: letters and numbers apart, no leading zeros, so 'LOT 53' and 'Lot-053' read the same."""
+    return [(t.lstrip("0") or "0") if t.isdigit() else t for t in re.findall(r"[a-z]+|[0-9]+", (text or "").lower())]
+
+
+def lab_report_warnings(conn, run, report_date, sample_ref):
+    """Two signs that a lab report belongs to another run: it is dated before the run, or its sample ID is none of the run's. Warnings, not blocks: a person continues with a recorded reason."""
+    out = []
+    day = (run["run_date"] or "")[:10]
+    if report_date and day and report_date < day:
+        out.append("The report is dated %s, before this run was made (%s)" % (report_date, day))
+    ref = _id_tokens(sample_ref)
+    if ref:
+        ids = [run["processing_lot"], lot_simplified(run["processing_lot"])]
+        for x in conn.execute("SELECT sample_code, id_detailed, id_simplified FROM samples WHERE run_id=?", (run["id"],)):
+            ids += [x["sample_code"], x["id_detailed"], x["id_simplified"]]
+
+        def within(want):
+            n = len(want)
+            return n > 0 and any(ref[i:i + n] == want for i in range(len(ref) - n + 1))
+        if not any(within(_id_tokens(i)) for i in dict.fromkeys(x for x in ids if x)):
+            out.append("The report's sample ID (%s) is not one of this run's sample IDs (such as %s)" % (sample_ref, lot_simplified(run["processing_lot"])))
+    return out
+
+
+def gate_metals_failed(gate):
+    """A heavy metal FAILED for this run: its own result, or the site record its feedstock depends on (failed or withdrawn)."""
+    return any(g["group"] == CONDITIONAL_CATEGORY and not g["ok"] and (g["status"] == "fail" or g.get("siteBlocked")) for g in gate)
+
+
+def gate_blocked_text(blocked):
+    """'Arsenic: no result on file; ...' for the tests not met, with what the site metals records say once at the end."""
+    text = "; ".join("%s: %s" % (g["name"], g["reason"]) for g in blocked)
+    site = next((g["siteReason"] for g in blocked if g.get("siteReason")), None)
+    return text + ((". Site metals: " + site) if site else "")
+
+
 def coa_rows_for_review(conn, r):
     """What the Quality review checks: every test on the Certificate of Analysis (or with a release rule) with its specification, result, PASS / FAIL / REVIEW and whether a lab report is
     on file -- one list, so the reviewer sees at a glance that everything passes and every result has its report (KW-30)."""
     rules = {s["code"]: s["release_rule"] for s in conn.execute("SELECT code, release_rule FROM coa_specs")}
     out = []
+    site = {g["code"]: g for g in release_gate(conn, r) if g.get("via") == "site"}                # KW-117: met by the site metals record, not by a result of this run
     for row in coa_evaluate(conn, r)["rows"]:
         if not (row["listed"] or row["tested"] or rules.get(row["code"])):
             continue
@@ -3532,7 +3828,7 @@ def coa_rows_for_review(conn, r):
         out.append({"code": row["code"], "name": row["name"], "group": row["group"], "specText": row["specText"], "resultText": row["resultText"] or None,
                     "status": row["status"], "note": row["note"], "basis": row["basis"], "mustPass": rules.get(row["code"]) in ("pass", "min"),
                     "labName": res.get("labName"), "reportNumber": res.get("reportNumber"), "attachmentId": res.get("attachmentId"),
-                    "source": row.get("source")})
+                    "source": row.get("source"), "viaSite": site[row["code"]]["result"] if row["code"] in site else None})
     return out
 
 
@@ -3541,6 +3837,8 @@ def release_gate(conn, r):
     -> [{code, name, group, rule, ruleText, spec, result, status, ok, reason}]. A run can be released only when every item is ok.
     Rule 'pass': a result is on file and it passes the specification (a heavy metal that cannot be judged, for example because the application rate is not set,
     does not pass). Rule 'min': a result is on file and it is at or above the specification's lower limit (the upper limit is not a release condition).
+    Heavy metals (KW-117): the run's own results come first; a metal with no usable result of its own is met by the site metals records when they cover every site + species + harvest year in the accepted
+    feedstock (`via` = 'site'; the result text says it is a site analysis). A failed own result is never covered. When they do not cover it, `siteReason` says why.
     A run finished as a loss (KW-99, `no_output`) made no product, so there is nothing to release: no gate."""
     if r["release_state"] == "no_output":
         return []
@@ -3577,6 +3875,19 @@ def release_gate(conn, r):
             else:
                 item["reason"] = "%s is below the lower limit %s" % (row["resultText"], coa_num(lo) + ((" " + s["unit"]) if s["unit"] else ""))
         out.append(item)
+    open_metals = [g for g in out if g["group"] == CONDITIONAL_CATEGORY and not g["ok"] and g["status"] != "fail"]
+    if open_metals:
+        site = site_metals_for_run(conn, r)
+        many = len(site["sources"]) > 1
+        for g in open_metals:
+            if site["covered"] and all(g["code"] in x["results"] for x in site["sources"]):
+                own = (g["result"] + " (own result, cannot be judged); ") if g["result"] else ""
+                g.update(ok=True, reason="", status="pass", via="site", result=own + "Site analysis: " + "; ".join(
+                    x["results"][g["code"]]["resultText"] + ((" (%s)" % x["label"]) if many else "") for x in site["sources"]))
+            else:
+                g["siteReason"] = site["reason"]
+                if site["blocked"]:
+                    g["siteBlocked"] = True
     return out
 
 
@@ -3587,8 +3898,9 @@ def release_conformance_problems(conn, run, gate=None, lab=None):
     `_lab_regate` puts a run's lots on hold when it finds a problem, and a hold on a released run can be lifted only when it finds none (KW-94)."""
     if run["release_state"] not in ("released", "legacy"):
         return None
+    site = site_metals_problems(conn, run)                               # KW-117: a source's site metals record failed or was withdrawn
     if run["is_historical"] and run["release_state"] == "legacy":
-        return None                                                      # grandfathered at entry: results added later are recorded, they do not hold lots
+        return site or None                                              # grandfathered at entry: results added later are recorded, they do not hold lots
     if lab is None:
         lab = coa_evaluate(conn, run)["summary"]
     ev = conn.execute("SELECT detail FROM release_events WHERE run_id=? AND event_type IN ('released','legacy_release') ORDER BY id DESC LIMIT 1",
@@ -3603,13 +3915,14 @@ def release_conformance_problems(conn, run, gate=None, lab=None):
             accepted = set()
     if snapshot is not None:
         held_to = {g["code"] for g in snapshot}
+        on_site = {g["code"] for g in snapshot if g.get("via") == "site"}       # released on the site metals record: an overdue or replaced record changes nothing, a failed one is in `site`
         if gate is None:
             gate = release_gate(conn, run)
-        problems = ["%s: %s" % (g["name"], g["reason"]) for g in gate if g["code"] in held_to and not g["ok"]]
+        problems = ["%s: %s" % (g["name"], g["reason"]) for g in gate if g["code"] in held_to and not g["ok"] and not (g["code"] in on_site and g["status"] != "fail")]
         problems += [f for f in lab["failed"] if f not in accepted and f not in {g["name"] for g in gate if g["rule"] == "pass"}]
     else:
         problems = list(lab["missingRequired"]) + [f for f in lab["failed"] if f not in accepted]
-    return problems
+    return site + problems
 
 
 def gate_unmet_categories(gate):
@@ -3680,6 +3993,8 @@ def release_for_shipment_check(conn, r, gate=None):
     for g in metals:
         if g["status"] == "fail":
             reasons.append("Heavy metals - %s: %s. A failed result cannot be released for shipment" % (g["name"], g["reason"]))
+    if any(g.get("siteBlocked") for g in metals):                       # KW-117: a source with a failed or withdrawn site record waits for a passing result
+        reasons.append("Heavy metals - " + next(g["siteReason"] for g in metals if g.get("siteBlocked")))
     if metals and not pending:
         reasons.append("Every heavy-metals test is already met: release the product normally")
     return {"enabled": enabled, "eligible": enabled and not reasons, "reasons": reasons, "pending": pending}
@@ -3718,7 +4033,7 @@ def hold_info_for_lots(conn, lots, conform=None):
             t = e["event_type"]
             if t == "lab_result_hold":
                 for x in d.get("lots") or []:
-                    causes[x.get("lot")] = ("lab", "Lab result changed after release: " + "; ".join(d.get("problems") or ["a required result is no longer met"]), e)
+                    causes[x.get("lot")] = ("lab", ("" if d.get("siteMetals") else "Lab result changed after release: ") + "; ".join(d.get("problems") or ["a required result is no longer met"]), e)
             elif t == "release_rejected":
                 for x in d.get("lots") or []:
                     causes[x.get("lot")] = ("rejected", "Rejected at Quality release" + (": " + e["comment"] if e["comment"] else ""), e)
@@ -3732,7 +4047,7 @@ def hold_info_for_lots(conn, lots, conform=None):
                 causes.clear()
         if rid not in conform:
             run = conn.execute("SELECT * FROM production_runs WHERE id=?", (rid,)).fetchone() if rid else None
-            conform[rid] = release_conformance_problems(conn, run) if run and run["release_state"] == "released" else None
+            conform[rid] = None if not run else release_conformance_problems(conn, run) if run["release_state"] == "released" else (site_metals_problems(conn, run) or None)
         problems = conform[rid]
         for l in group:
             c = causes.get(l["fg_lot_number"])
@@ -3800,7 +4115,7 @@ def release_checklist(conn, r, gate, lab, problems, amendment, log_matches=None,
     early_all = early_shipments(conn, r["id"])
     metals_all = [g for g in gate if g["group"] == CONDITIONAL_CATEGORY]
     nothing_left = state == "pending_release" and bool(early_all) and sum(l["qty"] for l in lots if l["status"] == "pending_release") <= 0
-    metals_not_needed = nothing_left and not any(g["status"] == "fail" for g in metals_all) and not (metals_all and all(g["ok"] for g in metals_all))
+    metals_not_needed = nothing_left and not gate_metals_failed(gate) and not (metals_all and all(g["ok"] for g in metals_all))
     shipped_to = ", ".join(dict.fromkeys(e["destination"] or "no destination" for e in early_all))
     if metals_not_needed:
         add("gate", "Release gate: not needed for what was shipped", "na", "Every unit shipped to a destination that does not require heavy-metals results (%s)" % shipped_to)
@@ -3811,7 +4126,9 @@ def release_checklist(conn, r, gate, lab, problems, amendment, log_matches=None,
         if problems is not None:
             add("gate", label, "fail" if problems else "ok", "; ".join(problems), "lab")
         else:
-            add("gate", label, "fail" if blocked else "ok", "; ".join("%s: %s" % (g["name"], g["reason"]) for g in blocked), "lab")
+            add("gate", label, "fail" if blocked else "ok", gate_blocked_text(blocked), "lab")
+    if any(g.get("via") == "site" for g in metals_all):                       # KW-117
+        add("site", "Heavy metals: site analysis", "ok", "Met by the approved site metals record of every site in the feedstock, not by results of this lot")
     no_report, with_result = [], 0
     for s in conn.execute("SELECT code, name FROM coa_specs WHERE release_rule IN ('pass','min') AND basis!='run' ORDER BY sort, code").fetchall():
         x = conn.execute("SELECT attachment_id FROM lab_results WHERE run_id=? AND spec_code=? AND voided_at IS NULL ORDER BY id DESC LIMIT 1", (r["id"], s["code"])).fetchone()
@@ -3882,12 +4199,13 @@ def release_checklist(conn, r, gate, lab, problems, amendment, log_matches=None,
         units = sum(e["qty"] for e in early)
         plural = "" if units == 1 else "s"
         where = ", ".join(dict.fromkeys("%s (%s)" % (e["customer"] or "?", e["destination"] or "no destination") for e in early))
-        if any(g["status"] == "fail" for g in metals):
+        if gate_metals_failed(gate):
             add("early", "Units shipped before the heavy-metals results", "fail",
                 "A heavy-metals result FAILED and %s unit%s already shipped to %s: assess them for recall (Where did this product go?)" % (fmt_units(units), plural, where), "lab")
         elif metals and all(g["ok"] for g in metals):
             add("early", "Units shipped before the heavy-metals results", "ok",
-                "%s unit%s shipped to %s before the results; the heavy-metals results are now in and pass" % (fmt_units(units), plural, where))
+                "%s unit%s shipped to %s before the results; %s" % (fmt_units(units), plural, where, "the site metals record of the feedstock is approved and passes"
+                                                                    if any(g.get("via") == "site" for g in metals) else "the heavy-metals results are now in and pass"))
         elif metals_not_needed:
             add("early", "Units shipped before the heavy-metals results", "ok",
                 "Heavy metals are not required for the destination%s shipped to (%s) and none are expected. If a result is entered and fails, assess these %s unit%s for recall" % (
@@ -3920,8 +4238,9 @@ def release_status(r, lots, last, amendment, gate, problems):
                   next="Correct the production log and resubmit it for review.")
     elif state == "pending_release":
         if blocked:
-            st.update(tone="warn", waitingOn="Quality Manager", next="Not ready to release: %d of %d release-gate tests are not met (%s). Enter or correct the lab results first." % (
-                len(blocked), len(gate), ", ".join(g["name"] for g in blocked)))
+            site = next((g["siteReason"] for g in blocked if g.get("siteReason")), None)
+            st.update(tone="warn", waitingOn="Quality Manager", next="Not ready to release: %d of %d release-gate tests are not met (%s). Enter or correct the lab results first.%s" % (
+                len(blocked), len(gate), ", ".join(g["name"] for g in blocked), (" Heavy metals can also be met by approved site metals records: %s." % site) if site else ""))
         else:
             st.update(tone="info", waitingOn="Quality Manager", next="Every release-gate test is met. Release the product or reject it.")
     elif state == "released" and held:
@@ -4026,6 +4345,17 @@ def build_coa_pdf(S, logo_path=None):
                 pdf.note("Heavy-metal results are shown as reported by the laboratory; they are not judged because the product application rate has not been set.")
         if gcode == "microbial":
             pdf.note("Microbial results are per gram of liquid product (Salmonella per 25 g), as reported by the laboratory; '<' = below the limit of quantitation.")
+    for x in S.get("siteMetals") or []:                             # KW-117: never presented as results of this lot
+        pdf.space(130)
+        pdf.heading("Heavy metals - site analysis: " + x["label"])
+        pdf.note("NOT results of this lot. Heavy metals are assessed by an approved analysis of finished extract made from feedstock of the same site, species and harvest year: %s, laboratory report %s, dated %s."
+                 % (x["label"], " ".join(p for p in (x["labName"], x["reportNumber"]) if p), x["reportDate"]), 8.2, (0.1, 0.1, 0.1), False)
+        pdf.table(["Test", "Specification", "Site analysis result", "Loading (kg/ha)", "Method", "Conformance"],
+                  [[(y["name"], {"bold": True}), y["specText"], y["resultText"], y["loadingText"] or "-", y["method"] or "",
+                    (_COA_STATUS[y["status"]][0], {"bold": True, "color": colors[_COA_STATUS[y["status"]][1]]}) if y["status"] in _COA_STATUS else "-"] for y in x["rows"]],
+                  [24, 20, 20, 14, 26, 13], ["l", "l", "l", "c", "l", "l"], size=7.8)
+        pdf.note("Loading (kg metal per ha) = site analysis result (mg/kg) x application rate (%s kg product per ha) x application periods (%s) / 1,000,000." % (
+            coa_num(S["applicationRate"]), coa_num(S["applicationPeriods"])))
     if S["additional"]:
         pdf.heading("Additional analyses")
         pdf.table(["Test", "Result", "Method", "Laboratory / report"],
@@ -4036,6 +4366,8 @@ def build_coa_pdf(S, logo_path=None):
     pdf.heading("Release")
     if S["released"]:
         pdf.kv_grid([("Released by", S["releasedBy"]), ("Release date", S["releasedAt"]), ("Statement", "Conforms to specification")], cols=3)
+        if S.get("siteMetals"):
+            pdf.note("Heavy metals: conformance is based on the site analysis shown above, not on results of this lot.", 8.2, (0.1, 0.1, 0.1), False)
     elif early:
         pdf.note("This certificate is preliminary. Units of this lot were released by the Quality Manager for shipment before the heavy-metals results; it is NOT stated to conform to "
                  "specification. It becomes valid when the heavy-metals results are in and the Quality Manager releases the lot.", 8.2, pdf.AMBER, False)
@@ -4046,7 +4378,8 @@ def build_coa_pdf(S, logo_path=None):
         if S["releasedComment"]:
             pdf.note("Released with results outside specification. Reason recorded by Quality: " + S["releasedComment"], 8.2, pdf.RED, False)
     pdf.space(30)
-    pdf.note("Results relate only to the samples tested. Laboratory reports are retained with the production record. "
+    pdf.note(("The site analysis relates to the sample named in its laboratory report, not to this lot. " if S.get("siteMetals") else "")
+             + "Results relate only to the samples tested. Laboratory reports are retained with the production record. "
              "This certificate may not be reproduced except in full.")
     return pdf.build()
 
@@ -5404,6 +5737,8 @@ def migrate(conn):
         conn.execute("ALTER TABLE locations ADD COLUMN is_processing INTEGER NOT NULL DEFAULT 0")       # KW-108: the ONE processing site (runs, CIP, pre-processing draw stock here)
     if "location" not in {r["name"] for r in conn.execute("PRAGMA table_info(consumable_txns)")}:
         conn.execute("ALTER TABLE consumable_txns ADD COLUMN location TEXT")                            # KW-108: the location a ledger line changed (NULL = before KW-108)
+    if "harvest_year" not in {r["name"] for r in conn.execute("PRAGMA table_info(site_metals_records)")}:
+        conn.execute("ALTER TABLE site_metals_records ADD COLUMN harvest_year INTEGER")                 # KW-117: a test database that ran the first draft; records signed there name no year and count for nothing
     if "supplier_id" not in {r["name"] for r in conn.execute("PRAGMA table_info(consumable_suppliers)")}:
         conn.execute("ALTER TABLE consumable_suppliers ADD COLUMN supplier_id INTEGER REFERENCES suppliers(id)")        # KW-81: the item's approved-supplier link points at the supplier record
     for tbl, col, ddl in (("inventory_receipts", "currency", "TEXT"), ("inventory_receipts", "freight", "REAL"), ("inventory_receipts", "tax", "REAL"),
@@ -7511,6 +7846,7 @@ ARCHIVE_SKELETON = [
     "04_Safety-Data-Sheets/Current", "04_Safety-Data-Sheets/Superseded",
     "05_Fulfillment",
     "06_Receiving/_Index",
+    "07_Site-Metals",
 ]
 ARCHIVE_README_PATH = "README_Naming-Convention.txt"
 ARCHIVE_INDEX_PATH = "02_Production-Runs/_Index/runs_index.csv"
@@ -7538,6 +7874,8 @@ ARCHIVE_README = """KelpWorks-Records: folders and file names
                     invoice), one folder per delivery that has a document, written automatically by KelpWorks. Do not edit or rename (it is not read back).
                     <year>/<year-month>/<received date>_<supplier>_<invoice number>/   (RCPT-<n> when the invoice number was not known)
                     receiving_index.csv (in _Index) lists every delivery with its invoice, PO, order and delivery numbers.
+07_Site-Metals      The laboratory report of every site metals record (heavy metals approved once per site, species and harvest
+                    year), as <site>-<species>/<harvest year>/, written automatically by KelpWorks. Do not edit or rename (it is not read back).
 
 File names
   Letters, numbers, hyphens and underscores only (no spaces). Fields are separated by an underscore, dates are 2026-10-10 style,
@@ -7755,6 +8093,24 @@ def archive_receipt_entries(conn):
     return entries, problems, rows
 
 
+def archive_site_metals_entries(conn):
+    """(entries, problems): the lab report of every site metals record (KW-117). A record's file never changes, so its version is its id."""
+    entries, problems, used = [], [], set()
+    for x in conn.execute("SELECT * FROM site_metals_records ORDER BY id").fetchall():
+        if not os.path.isfile(os.path.join(UPLOAD_DIR, x["stored_name"])):
+            problems.append({"run": "site metals record %d" % x["id"], "what": x["filename"], "error": "the stored file is missing on the server"})
+            continue
+        key = archive_slug(x["site_code"], 10) + "-" + archive_slug(x["species_code"], 10)
+        year = x["harvest_year"] or "no-year"
+        base = "07_Site-Metals/%s/%s/%s-%s_Site-Metals_%s_%s" % (key, year, key, year, x["report_date"], archive_slug(x["report_number"], 30, "report"))
+        path = "%s.%s" % (base, archive_ext(x["filename"]))
+        if path.lower() in used:
+            path = "%s_%d.%s" % (base, x["id"], archive_ext(x["filename"]))
+        used.add(path.lower())
+        entries.append({"path": path, "kind": "site-metals", "version": "rec%d" % x["id"], "size": x["size"], "runId": None, "src": "site:%d" % x["id"], "supersedes": []})
+    return entries, problems
+
+
 def receiving_index_csv(rows):
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\r\n")
@@ -7790,6 +8146,9 @@ def _archive_build(conn, only_run=None, handler=None):
         r_entries, r_problems, r_rows = archive_receipt_entries(conn)
         files += r_entries
         problems += r_problems
+        s_entries, s_problems = archive_site_metals_entries(conn)
+        files += s_entries
+        problems += s_problems
         deliveries = len(r_rows)
         ridx = receiving_index_csv(r_rows)
         files.append({"path": RECEIVING_INDEX_PATH, "kind": "index", "version": hashlib.sha256(ridx).hexdigest()[:16], "size": len(ridx), "runId": None, "src": "receiving-index", "supersedes": []})
@@ -7822,6 +8181,13 @@ def archive_file_bytes(conn, run_id, path, handler=None):
             if not row or not os.path.isfile(full):
                 return None
             with open(full, "rb") as f:
+                return f.read(), ent["version"], served_type(row["filename"])[0]
+        if path.startswith("07_Site-Metals/"):                    # KW-117: a site metals record's report, also found by its path alone
+            ent = next((e for e in archive_site_metals_entries(conn)[0] if e["path"] == path), None)
+            row = conn.execute("SELECT * FROM site_metals_records WHERE id=?", (int(ent["src"].split(":")[1]),)).fetchone() if ent else None
+            if not row:
+                return None
+            with open(os.path.join(UPLOAD_DIR, row["stored_name"]), "rb") as f:
                 return f.read(), ent["version"], served_type(row["filename"])[0]
         return None
     run = conn.execute("SELECT * FROM production_runs WHERE id=? AND status='completed'", (run_id,)).fetchone()
@@ -9044,6 +9410,8 @@ class Handler(BaseHTTPRequestHandler):
                 r = conn.execute("SELECT * FROM receipt_attachments WHERE id=? AND receipt_id=?", (aid, rid)).fetchone()
             elif kind == "suppliers":                                  # KW-81: a document of a supplier (a removed one is not served; its file stays on disk)
                 r = conn.execute("SELECT * FROM supplier_documents WHERE id=? AND supplier_id=? AND removed_at IS NULL", (aid, rid)).fetchone()
+            elif kind == "site-metals":                                # KW-117: the record's own copy of its lab report
+                r = conn.execute("SELECT * FROM site_metals_records WHERE id=? AND id=?", (aid, rid)).fetchone()
             elif kind == "totes":
                 r = conn.execute("SELECT * FROM tote_attachments WHERE id=? AND tote_lot_id=?",
                                  (aid, rid)).fetchone()
@@ -9053,7 +9421,7 @@ class Handler(BaseHTTPRequestHandler):
             if not r:
                 return self._send_json({"error": "Attachment not found"}, 404)
             full = os.path.join(UPLOAD_DIR, r["stored_name"])
-            if not os.path.isfile(full) and kind not in ("receipts", "suppliers") and r["purged_at"]:
+            if not os.path.isfile(full) and kind not in ("receipts", "suppliers", "site-metals") and r["purged_at"]:
                 return self._send_archived(r)                          # KW-04: moved to the SharePoint records library; say where
             if not os.path.isfile(full):
                 return self._send_json({"error": "File missing on disk"}, 404)
@@ -10044,6 +10412,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.route_labs(method, seg, conn, user)
         if seg[:2] == ["api", "coa-specs"]:
             return self.route_coa_specs(method, seg, conn, user)
+        if seg[:2] == ["api", "site-metals"]:
+            return self.route_site_metals(method, seg, query, conn, user)
         if seg[:2] == ["api", "destinations"]:
             return self.route_destinations(method, seg, conn, user)
         if seg[:2] == ["api", "losses"]:
@@ -11342,22 +11712,370 @@ class Handler(BaseHTTPRequestHandler):
         sku = conn.execute("SELECT * FROM fg_skus WHERE code=?", (r["sku_code"],)).fetchone()
         released = r["release_state"] in ("released", "legacy")
         early = (not released) and bool(early_shipments(conn, rid))        # KW-100: units already left before the heavy-metals results
-        return {"lot": r["processing_lot"], "product": sku["name"] if sku else r["sku_code"], "runDate": r["run_date"],
+        site = self._coa_site_metals(conn, r)                              # KW-117: only when heavy metals rest on a site analysis (so no other certificate changes)
+        return {**({"siteMetals": site} if site else {}), "lot": r["processing_lot"], "product": sku["name"] if sku else r["sku_code"], "runDate": r["run_date"],
                 "fgLots": ", ".join(x["lot"] for x in rel["lots"]) or "-", "releaseLabel": RELEASE_LABELS.get(r["release_state"], "-"),
                 "released": released, "earlyShipped": early,
                 "releasedBy": rel.get("releasedBy") or ("Before release workflow" if r["release_state"] == "legacy" else ""),
                 "releasedAt": (rel.get("releasedAt") or "")[:10], "releasedComment": rel.get("releasedComment") or "",
                 # only the tests flagged "listed on the certificate" are printed (the Lab results window shows them all)
-                "rows": [x for x in ev["rows"] if x["listed"]], "additional": ev["additional"],
+                "rows": [x for x in ev["rows"] if x["listed"] and not (site and x["group"] == CONDITIONAL_CATEGORY and not x["result"])], "additional": ev["additional"],
                 "failed": [x["name"] for x in ev["rows"] if x["listed"] and x["status"] == "fail"],
                 "applicationRate": ev["summary"]["applicationRate"], "applicationPeriods": ev["summary"]["applicationPeriods"],
                 "generatedAt": today_iso(), "generatedBy": user["name"] if user else None}
+
+    def _coa_site_metals(self, conn, r):
+        """The site analyses a certificate cites for the metals this lot has no result of its own for, or None. A released run cites the records stored in its release, even after they were
+        replaced; before release, the records that would be used now. A grandfathered run's certificate never changes."""
+        if r["release_state"] == "released":
+            ev = conn.execute("SELECT detail FROM release_events WHERE run_id=? AND event_type='released' ORDER BY id DESC LIMIT 1", (r["id"],)).fetchone()
+            used = (json.loads(ev["detail"]) if ev and ev["detail"] else {}).get("siteMetals") or []
+            recs = [conn.execute("SELECT * FROM site_metals_records WHERE id=?", (x["recordId"],)).fetchone() for x in used]
+        elif r["release_state"] != "legacy" and any(g.get("via") == "site" for g in release_gate(conn, r)):
+            recs = [x["record"] for x in site_metals_for_run(conn, r)["sources"]]
+        else:
+            return None
+        listed = {x["code"] for x in conn.execute("SELECT code FROM coa_specs WHERE active=1")}
+        own = {x["code"] for x in coa_evaluate(conn, r)["rows"] if x["result"]}
+        out = [{"label": source_label(conn, x["site_code"], x["species_code"], x["harvest_year"]), "labName": x["lab_name"], "reportNumber": x["report_number"], "reportDate": x["report_date"],
+                "rows": [v for c, v in site_metals_results(conn, x["id"]).items() if c in listed and c not in own]} for x in recs if x]
+        return [x for x in out if x["rows"]] or None
+
+    # ---- Site metals (KW-117): records, signatures, holds -------------------------------------- #
+    def _site_metals_of_run(self, conn, r):
+        """What the site metals records say about one run now, and (a released run) the records its release used."""
+        out = site_metals_public(conn, site_metals_for_run(conn, r))
+        out["used"] = []
+        if r["release_state"] == "released":
+            ev = conn.execute("SELECT detail FROM release_events WHERE run_id=? AND event_type='released' ORDER BY id DESC LIMIT 1", (r["id"],)).fetchone()
+            out["used"] = (json.loads(ev["detail"]) if ev and ev["detail"] else {}).get("siteMetals") or []
+        return out
+
+    def _site_metals_runs(self, conn, site, species, year):
+        """The finalized runs whose accepted feedstock contains this source."""
+        return [r for r in conn.execute("SELECT * FROM production_runs WHERE status='completed' ORDER BY id").fetchall()
+                if any((site, species, year) in tote_metal_sources(conn, t)[0] for t in run_accepted_totes(conn, r))]
+
+    def _site_metals_affected(self, conn, site, species, year):
+        """Where product made from this source is now: per run its unsold lots and its shipped units with the customer. `ownResults` = the run has its own full passing metals, so a failed site
+        record does not touch it."""
+        out = []
+        for r in self._site_metals_runs(conn, site, species, year):
+            lots = [{"lot": x["fg_lot_number"], "qty": x["qty"], "status": x["status"]} for x in conn.execute(
+                "SELECT fg_lot_number, qty, status FROM fg_lots WHERE run_id=? AND qty>0 AND status IN ('on_hand','hold','pending_release') ORDER BY fg_lot_number", (r["id"],))]
+            shipped = [{"lot": x["fg_lot_number"], "qty": x["qty"], "shipment": x["shipment_no"], "shipDate": x["ship_date"], "customer": x["customer"]} for x in conn.execute(
+                "SELECT f.fg_lot_number, l.qty, s.shipment_no, s.ship_date, c.name customer FROM shipment_lines l JOIN shipments s ON s.id=l.shipment_id"
+                " JOIN fg_lots f ON f.id=l.fg_lot_id LEFT JOIN customers c ON c.id=s.customer_id WHERE f.run_id=? AND s.status!='cancelled' ORDER BY s.id, l.id", (r["id"],))]
+            if lots or shipped:
+                out.append({"runId": r["id"], "run": r["processing_lot"], "releaseState": r["release_state"], "releaseLabel": RELEASE_LABELS.get(r["release_state"], "-"),
+                            "ownResults": own_metals_pass(conn, r), "lots": lots, "shipped": shipped})
+        return out
+
+    def _site_metals_hold(self, conn, run, user):
+        """Put a released run's unsold lots on hold when a source's site metals record failed or was withdrawn (nothing happens otherwise). -> the lots held."""
+        problems = site_metals_problems(conn, run)
+        if not problems:
+            return []
+        moved = self._set_lot_status(conn, run["id"], ("on_hand",), "hold")
+        shipped = self._shipped_units(conn, run["id"])
+        if moved or shipped:
+            release_log(conn, run["id"], "lab_result_hold", user, capacity="Quality Manager" if user and user["is_quality_manager"] else None,
+                        meaning="The site metals record this product depends on failed or was withdrawn (%s); its unsold lots were put on hold." % "; ".join(problems),
+                        detail={"problems": problems, "lots": moved, "alreadyShippedLots": shipped, "siteMetals": [
+                            {"recordId": x["record"]["id"], "site": x["site"], "species": x["species"], "harvestYear": x["year"], "reportNumber": x["record"]["report_number"], "state": x["state"]}
+                            for x in site_metals_for_run(conn, run)["blocked"]]})
+        return moved
+
+    def _site_metals_stop(self, conn, rec, user, event, meaning, comment):
+        """A record failed or was withdrawn: write the audit event with where the product is, then hold every affected unsold released lot."""
+        affected = [x for x in self._site_metals_affected(conn, rec["site_code"], rec["species_code"], rec["harvest_year"]) if not x["ownResults"]]
+        release_log(conn, 0, event, user, capacity="Quality Manager", meaning=meaning, comment=comment, detail=self._site_metals_event(conn, rec, affected=affected))
+        for x in affected:
+            self._site_metals_hold(conn, conn.execute("SELECT * FROM production_runs WHERE id=?", (x["runId"],)).fetchone(), user)
+
+    def _site_metals_event(self, conn, rec, **extra):
+        return dict({"recordId": rec["id"], "site": rec["site_code"], "species": rec["species_code"], "harvestYear": rec["harvest_year"], "reportNumber": rec["report_number"], "reportDate": rec["report_date"],
+                     "reviewDate": rec["review_date"], "recordHash": site_metals_hash(conn, rec)}, **extra)
+
+    def _site_metals_from_run(self, conn, run):
+        """A run's own metals as a site metals record: only when all its feedstock is ONE site, ONE species and ONE harvest year, and its results come from one attached report dated on or after the run.
+        Raises 409 with the reason otherwise. -> {site, species, lab, reportNumber, reportDate, sampleRef, results, attachment}"""
+        lot = run["processing_lot"]
+
+        def no(why):
+            raise ApiError(409, "A site metals record cannot be made from %s: %s." % (lot, why), "not_usable")
+        if run["status"] != "completed":
+            no("the run is not finalized")
+        view = site_metals_for_run(conn, run)
+        if view["untraced"]:
+            no("the site, species and harvest year of %s cannot be traced" % ", ".join(view["untraced"]))
+        if len(view["sources"]) != 1:
+            no("its feedstock comes from more than one site, species or harvest year (%s)" % "; ".join(x["label"] for x in view["sources"]) if view["sources"] else "it has no accepted feedstock")
+        latest = {}
+        codes = {x["code"] for x in site_metals_specs(conn)}
+        for x in conn.execute("SELECT * FROM lab_results WHERE run_id=? AND voided_at IS NULL AND spec_code IS NOT NULL ORDER BY id", (run["id"],)):
+            if x["spec_code"] in codes:
+                latest[x["spec_code"]] = x
+        if not latest:
+            no("it has no heavy-metals results")
+        first = next(iter(latest.values()))
+        if len({(x["report_number"], x["report_date"], x["lab_name"], x["attachment_id"]) for x in latest.values()}) > 1:
+            no("its heavy-metals results come from more than one report")
+        if not first["report_date"]:
+            no("its lab report has no date")
+        if first["report_date"] < (run["run_date"] or "")[:10]:
+            no("report %s is dated %s, before the run was made (%s), so it did not test this run's product" % (first["report_number"], first["report_date"], run["run_date"][:10]))
+        a = conn.execute("SELECT * FROM run_attachments WHERE id=?", (first["attachment_id"],)).fetchone() if first["attachment_id"] else None
+        if not a:
+            no("its lab report is not attached to the run")
+        if not os.path.isfile(os.path.join(UPLOAD_DIR, a["stored_name"])):
+            no("the file of its lab report is no longer on the server")
+        src = view["sources"][0]
+        return {"site": src["site"], "species": src["species"], "year": src["year"], "label": src["label"], "lab": first["lab_name"], "reportNumber": first["report_number"], "reportDate": first["report_date"],
+                "sampleRef": first["sample_ref"], "attachment": a, "results": [
+                    {"spec_code": x["spec_code"], "analyte": x["analyte"], "qualifier": x["qualifier"], "value_num": x["value_num"], "value_text": x["value_text"], "unit": x["unit"],
+                     "method": x["method"], "lab_result_id": x["id"]} for x in latest.values()]}
+
+    def _site_metals_typed_results(self, conn, rows):
+        if not isinstance(rows, list) or not rows:
+            raise ApiError(400, "Enter the heavy-metals results")
+        specs = {x["code"]: x for x in site_metals_specs(conn)}
+        out = {}
+        for x in rows:
+            s = specs.get(x.get("specCode")) if isinstance(x, dict) else None
+            if not s:
+                raise ApiError(400, "A site metals record holds heavy-metals results only")
+            if s["code"] in out:
+                raise ApiError(400, "%s is entered twice" % s["name"])
+            try:
+                qual, val, vtext = parse_result_value(x.get("value"))
+            except ApiError as e:
+                raise ApiError(400, "%s: %s" % (s["name"], e.message))
+            unit = json_text(x.get("unit"), "The unit") or "ppm"
+            if val is None:
+                raise ApiError(400, "%s: enter a number" % s["name"])
+            if unit.lower() not in COA_PPM_FACTORS:
+                raise ApiError(400, "%s: unit must be ppm, %%, ppb or mg/kg" % s["name"])
+            out[s["code"]] = {"spec_code": s["code"], "analyte": s["name"], "qualifier": qual, "value_num": val, "value_text": vtext, "unit": unit,
+                              "method": json_text(x.get("method"), "The method") or s["method"] or None, "lab_result_id": None}
+        return list(out.values())
+
+    def _site_metals_file(self, d):
+        name = (json_text(d.get("filename"), "The file name") or "").replace("\\", "/").split("/")[-1]
+        data = d.get("dataB64")
+        if not name or not isinstance(data, str) or not data:
+            raise ApiError(400, "Attach the lab report")
+        if data.startswith("data:") and "," in data:
+            data = data.split(",", 1)[1]
+        try:
+            raw = base64.b64decode(data)
+        except Exception:
+            raise ApiError(400, "Could not decode file data")
+        if not raw:
+            raise ApiError(400, "The file is empty")
+        if len(raw) > MAX_UPLOAD_BYTES:
+            raise ApiError(400, "File exceeds the %d MB limit" % (MAX_UPLOAD_BYTES // (1024 * 1024)))
+        check_upload_filename(name)
+        return name, raw
+
+    def _site_metals_submit(self, conn, d, user):
+        """POST /api/site-metals: one signed step. The RESULTS decide the outcome: every heavy metal on file and passing = approved; any failure = a failed record, which stops the source at once."""
+        self._require_quality_manager(user, "approve a site metals record")
+        run = None
+        if d.get("fromRunId") not in (None, ""):
+            run = conn.execute("SELECT * FROM production_runs WHERE id=?", (json_id(d["fromRunId"], "The run"),)).fetchone()
+            if not run:
+                raise ApiError(404, "Production run not found")
+            src = self._site_metals_from_run(conn, run)
+            site, species, year, lab, report, rdate, sample = src["site"], src["species"], src["year"], src["lab"], src["reportNumber"], src["reportDate"], src["sampleRef"]
+            results, name = src["results"], src["attachment"]["filename"]
+            with open(os.path.join(UPLOAD_DIR, src["attachment"]["stored_name"]), "rb") as f:
+                raw = f.read()
+        else:
+            site, species = json_text(d.get("site"), "The site"), json_text(d.get("species"), "The species")
+            if site == "MIX" or not conn.execute("SELECT 1 FROM sites WHERE code=?", (site,)).fetchone():
+                raise ApiError(400, "Choose the site")
+            if species == "MIX" or not conn.execute("SELECT 1 FROM species WHERE code=?", (species,)).fetchone():
+                raise ApiError(400, "Choose the species")
+            year = str(d.get("harvestYear") or "").strip()
+            if not re.fullmatch(r"20[0-9]{2}", year):
+                raise ApiError(400, "Enter the harvest year of the feedstock, for example %s" % today_iso()[:4])
+            year = int(year)
+            lab, report = json_text(d.get("labName"), "The laboratory"), json_text(d.get("reportNumber"), "The lab report number")
+            if not lab:
+                raise ApiError(400, "Enter the laboratory")
+            if not report:
+                raise ApiError(400, "Enter the lab report number")
+            rdate = self._iso_date(json_text(d.get("reportDate"), "The report date"), "report date", required=True)
+            sample = json_text(d.get("sampleRef"), "The sample reference") or None
+            results = self._site_metals_typed_results(conn, d.get("results"))
+            name, raw = self._site_metals_file(d)
+        today = today_iso()
+        if rdate > today:
+            raise ApiError(400, "The report date cannot be in the future")
+        if int(rdate[:4]) < year:
+            raise ApiError(400, "The report is dated %s, before the %s harvest it is meant to cover" % (rdate, year))
+        comment = " ".join(json_text(d.get("comment"), "The comment").split()) or None
+        label = source_label(conn, site, species, year)
+        # the outcome
+        rate, periods = coa_metal_factors(conn)
+        specs = site_metals_specs(conn)
+        by = {x["spec_code"]: x for x in results}
+        judged = {s["code"]: coa_metal_judge(s, by[s["code"]]["qualifier"], by[s["code"]]["value_num"], by[s["code"]]["unit"], rate, periods) for s in specs if s["code"] in by}
+        failed = [s["name"] for s in specs if s["code"] in judged and judged[s["code"]][0] == "fail"]
+        status = "failed" if failed else "approved"
+        if not failed:
+            missing = [s["name"] for s in specs if s["code"] not in by]
+            if missing:
+                raise ApiError(400, "Every heavy metal needs a result. Missing: " + ", ".join(missing))
+            unclear = ["%s (%s)" % (s["name"], judged[s["code"]][3] or "needs review") for s in specs if judged[s["code"]][0] != "pass"]
+            if unclear:
+                raise ApiError(400, "These results cannot be judged, so the record cannot be approved: " + ", ".join(unclear))
+        # its place in the history
+        cur = conn.execute("SELECT * FROM site_metals_records WHERE site_code=? AND species_code=? AND harvest_year=? ORDER BY id DESC LIMIT 1", (site, species, year)).fetchone()
+        for x in conn.execute("SELECT * FROM site_metals_records WHERE site_code=? AND species_code=? AND harvest_year=? AND report_number=? COLLATE NOCASE", (site, species, year, report)).fetchall():
+            if x["status"] == "failed" or x["withdrawn_at"]:
+                raise ApiError(409, "Report %s for %s already %s. A new analysis is needed." % (report, label, "FAILED" if x["status"] == "failed" else "was withdrawn"), "report_used")
+            if x["id"] == cur["id"]:
+                raise ApiError(409, "Report %s is already the current site metals record of %s" % (report, label), "report_used")
+        review = None
+        if status == "approved":
+            if cur and rdate < cur["report_date"]:
+                raise ApiError(409, "This report (%s) is older than the current record of %s (report %s, %s)" % (rdate, label, cur["report_number"], cur["report_date"]), "older_report")
+            if cur and (cur["status"] == "failed" or cur["withdrawn_at"]) and len(comment or "") < 3:
+                raise ApiError(400, "The current record of %s %s. Enter a comment: what was retested and why the source can be used again." % (label, "failed" if cur["status"] == "failed" else "was withdrawn"))
+            latest = add_months(rdate, get_setting_value(conn, "site_metals_review_months", 12))
+            review = self._iso_date(json_text(d.get("reviewDate"), "The review date"), "review date") or latest
+            if latest < today:
+                raise ApiError(400, "This report is too old to approve: its review date would be %s" % latest)
+            if review > latest:
+                raise ApiError(400, "The review date cannot be later than %s (the report date plus the review interval)" % latest)
+            if review < today:
+                raise ApiError(400, "The review date cannot be in the past")
+        self._release_signer(conn, user, d, need_quality=True)
+        # the record keeps its own copy of the report
+        self._check_storage_room(conn, len(raw))
+        if not run:
+            self._check_user_quota(conn, user["name"], len(raw))
+        stored = self._write_upload(UPLOAD_DIR, raw, os.path.splitext(name)[1][:12])
+        now = now_iso()
+        rec_id = conn.execute(
+            "INSERT INTO site_metals_records (site_code,species_code,harvest_year,status,lab_name,report_number,report_date,sample_ref,review_date,source_run_id,comment,filename,size,stored_name,file_sha256,"
+            "uploaded_by,uploaded_at,signed_by,signed_by_id,signed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (site, species, year, status, lab, report, rdate, sample, review, run["id"] if run else None, comment, name, len(raw), stored, hashlib.sha256(raw).hexdigest(),
+             None if run else user["name"], now, user["name"], user["id"], now)).lastrowid
+        for x in results:
+            conn.execute("INSERT INTO site_metals_results (record_id,spec_code,analyte,qualifier,value_num,value_text,unit,method,lab_result_id) VALUES (?,?,?,?,?,?,?,?,?)",
+                         (rec_id, x["spec_code"], x["analyte"], x["qualifier"], x["value_num"], x["value_text"], x["unit"], x["method"], x["lab_result_id"]))
+        rec = conn.execute("SELECT * FROM site_metals_records WHERE id=?", (rec_id,)).fetchone()
+        if status == "approved":
+            release_log(conn, 0, "site_metals_approved", user, capacity="Quality Manager", comment=comment,
+                        meaning="I confirm that report %s is an analysis of finished extract made from %s feedstock, that every heavy metal passes, and I approve it for product made from this site, species and harvest year until %s."
+                                % (report, label, review), detail=self._site_metals_event(conn, rec, **({"replaces": cur["id"]} if cur else {})))
+        else:
+            self._site_metals_stop(conn, rec, user, "site_metals_failed", "I record that report %s, an analysis of finished extract made from %s feedstock, FAILED (%s). Product made from this source is stopped."
+                                   % (report, label, ", ".join(failed)), comment)
+        return self._site_metals_source(conn, site, species, year)
+
+    def _site_metals_withdraw(self, conn, rec, d, user):
+        self._require_quality_manager(user, "withdraw a site metals record")
+        reason = " ".join(json_text(d.get("reason"), "The reason").split())
+        cur = conn.execute("SELECT MAX(id) m FROM site_metals_records WHERE site_code=? AND species_code=? AND harvest_year=?", (rec["site_code"], rec["species_code"], rec["harvest_year"])).fetchone()["m"]
+        if rec["withdrawn_at"] or rec["status"] != "approved" or rec["id"] != cur:
+            raise ApiError(409, "Only the current approved record of a site, species and harvest year can be withdrawn")
+        if len(reason) < 3:
+            raise ApiError(400, "Enter the reason for withdrawing this record")
+        self._release_signer(conn, user, d, need_quality=True)
+        conn.execute("UPDATE site_metals_records SET withdrawn_at=?, withdrawn_by=?, withdrawn_reason=? WHERE id=?", (now_iso(), user["name"], reason, rec["id"]))
+        rec = conn.execute("SELECT * FROM site_metals_records WHERE id=?", (rec["id"],)).fetchone()
+        self._site_metals_stop(conn, rec, user, "site_metals_withdrawn", "I withdraw the site metals record of %s (report %s). Product made from this source is stopped until a new analysis passes."
+                               % (source_label(conn, rec["site_code"], rec["species_code"], rec["harvest_year"]), rec["report_number"]), reason)
+        return self._site_metals_source(conn, rec["site_code"], rec["species_code"], rec["harvest_year"])
+
+    def _site_metals_state_public(self, conn, site, species, year):
+        st = site_metals_state(conn, site, species, year)
+        out = site_metals_public(conn, {"covered": st["ok"], "reason": st["reason"], "untraced": [], "sources": [st]})["sources"][0]
+        soon = (datetime.date.fromisoformat(today_iso()) + datetime.timedelta(days=float(get_setting_value(conn, "site_metals_warning_days", 30) or 0))).isoformat()
+        out["dueSoon"] = st["state"] == "approved" and st["record"]["review_date"] <= soon
+        return out
+
+    def _site_metals_source(self, conn, site, species, year):
+        """Everything about one site + species + harvest year: its standing, every record ever signed with its results, where its product is, runs that failed their own metals, and runs a record could be made from."""
+        history = []
+        for rec in conn.execute("SELECT * FROM site_metals_records WHERE site_code=? AND species_code=? AND harvest_year=? ORDER BY id DESC", (site, species, year)).fetchall():
+            src = conn.execute("SELECT processing_lot FROM production_runs WHERE id=?", (rec["source_run_id"],)).fetchone() if rec["source_run_id"] else None
+            history.append(dict(site_metals_record_public(conn, rec), results=list(site_metals_results(conn, rec["id"]).values()), sourceRun=src["processing_lot"] if src else None))
+        candidates = []
+        for r in self._site_metals_runs(conn, site, species, year):
+            if not conn.execute("SELECT 1 FROM lab_results l JOIN coa_specs c ON c.code=l.spec_code WHERE l.run_id=? AND l.voided_at IS NULL AND c.grp=?", (r["id"], CONDITIONAL_CATEGORY)).fetchone():
+                continue
+            try:
+                p = self._site_metals_from_run(conn, r)
+                if any((h["reportNumber"] or "").lower() == (p["reportNumber"] or "").lower() for h in history):
+                    raise ApiError(409, "Report %s is already on record for this source." % p["reportNumber"])
+                candidates.append({"runId": r["id"], "run": r["processing_lot"], "ok": True, "reportNumber": p["reportNumber"], "reportDate": p["reportDate"], "reason": ""})
+            except ApiError as e:
+                candidates.append({"runId": r["id"], "run": r["processing_lot"], "ok": False, "reason": e.message})
+        return dict(self._site_metals_state_public(conn, site, species, year), history=history, affected=self._site_metals_affected(conn, site, species, year),
+                    failedRuns=site_metals_failed_runs(conn, site, species, year), candidates=candidates)
+
+    def route_site_metals(self, method, seg, query, conn, user):
+        """/api/site-metals. Everyone reads; only a Quality Manager signs (approve, fail, withdraw). There is no edit and no delete."""
+        def arg(k):
+            v = query.get(k)
+            return (v[0] if isinstance(v, list) else v) or ""
+        if seg == ["api", "site-metals"] and method == "GET":
+            pairs = {(x["site_code"], x["species_code"], harvest_year_of(x["checkin_date"])) for x in conn.execute(
+                "SELECT DISTINCT site_code, species_code, checkin_date FROM tote_lots WHERE preproc_batch_id IS NULL AND COALESCE(site_code,'') NOT IN ('','MIX') AND COALESCE(species_code,'') NOT IN ('','MIX')")}
+            pairs |= {(x["site_code"], x["species_code"], x["harvest_year"]) for x in conn.execute("SELECT DISTINCT site_code, species_code, harvest_year FROM site_metals_records")}
+            pairs = {x for x in pairs if x[2]}                               # feedstock without a harvest date can never be covered
+            waiting = {}
+            for r in conn.execute("SELECT * FROM production_runs WHERE status='completed' AND release_state IN ('pending_review','pending_release','returned','amending')").fetchall():
+                for s in site_metals_for_run(conn, r)["sources"]:
+                    waiting.setdefault((s["site"], s["species"], s["year"]), []).append({"runId": r["id"], "run": r["processing_lot"]})
+            sources = [dict(self._site_metals_state_public(conn, a, b, y), waiting=waiting.get((a, b, y), [])) for a, b, y in pairs]
+            rate, periods = coa_metal_factors(conn)
+            return {"sources": sorted(sources, key=lambda x: (x["label"].split(" ", 1)[1].lower(), -x["year"])), "canSign": bool(user["is_quality_manager"]), "applicationRate": rate, "applicationPeriods": periods,
+                    "reviewMonths": float(get_setting_value(conn, "site_metals_review_months", 12) or 0),
+                    "specs": [{"code": s["code"], "name": s["name"], "unit": s["unit"], "method": s["method"], "specText": coa_spec_text(s)} for s in site_metals_specs(conn)]}
+        if seg == ["api", "site-metals", "check"] and method == "GET":
+            ids = [int(x) for x in arg("toteIds").split(",") if x.strip().isdigit()]
+            return site_metals_public(conn, site_metals_for_totes(conn, ids))
+        if seg == ["api", "site-metals", "source"] and method == "GET":
+            return self._site_metals_source(conn, arg("site"), arg("species"), int(arg("year")) if arg("year").isdigit() else None)
+        if len(seg) == 4 and seg[2] == "from-run" and seg[3].isdigit() and method == "GET":
+            run = conn.execute("SELECT * FROM production_runs WHERE id=?", (int(seg[3]),)).fetchone()
+            if not run:
+                raise ApiError(404, "Production run not found")
+            p = self._site_metals_from_run(conn, run)
+            return {"runId": run["id"], "run": run["processing_lot"], "site": p["site"], "species": p["species"], "year": p["year"], "label": p["label"], "labName": p["lab"], "reportNumber": p["reportNumber"],
+                    "reportDate": p["reportDate"], "sampleRef": p["sampleRef"], "filename": p["attachment"]["filename"],
+                    "results": [{"specCode": x["spec_code"], "name": x["analyte"], "resultText": coa_result_text(x) + " " + x["unit"]} for x in p["results"]]}
+        if seg == ["api", "site-metals", "scan"] and method == "POST":        # reads a report and proposes the form's fields; nothing is saved
+            self._require_quality_manager(user, "enter a site metals record")
+            name, raw = self._site_metals_file(self._body_json())
+            try:
+                lines = pdf_text_lines(raw) if name.lower().endswith(".pdf") else []
+            except Exception:
+                lines = []
+            if not lines:
+                raise ApiError(400, "No text could be read from this file (it may be a scanned image). Enter the values by hand.")
+            return parse_lab_report(lines)
+        if seg == ["api", "site-metals"] and method == "POST":
+            return self._site_metals_submit(conn, self._body_json(), user)
+        if len(seg) == 4 and seg[2].isdigit() and seg[3] == "withdraw" and method == "POST":
+            rec = conn.execute("SELECT * FROM site_metals_records WHERE id=?", (int(seg[2]),)).fetchone()
+            if not rec:
+                raise ApiError(404, "Site metals record not found")
+            return self._site_metals_withdraw(conn, rec, self._body_json(), user)
+        raise ApiError(404, "Unknown site metals endpoint")
 
     def _lab_results_payload(self, conn, r):
         specs = [{"code": s["code"], "name": s["name"], "group": s["grp"], "unit": s["unit"], "basis": s["basis"],
                   "method": s["method"], "required": bool(s["required"]), "specText": coa_spec_text(s)}
                  for s in conn.execute("SELECT * FROM coa_specs WHERE basis!='run' ORDER BY sort, code")]
         return {"results": [lab_result_public(x) for x in conn.execute("SELECT * FROM lab_results WHERE run_id=? ORDER BY id DESC", (r["id"],))],
+                "siteMetals": self._site_metals_of_run(conn, r), "metalsNotice": metals_sample_notice(conn, r),
                 "coa": coa_evaluate(conn, r), "specs": specs, "metalUnits": ["ppm", "%", "ppb", "mg/kg"]}
 
     def _lab_regate(self, conn, run, user):
@@ -11429,6 +12147,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, "Add at least one result")
             if not isinstance(rows, list):
                 raise ApiError(400, "The results must be a list")
+            warnings = lab_report_warnings(conn, r, rdate, sample_ref)       # KW-117: does this report belong to this run?
+            reason = " ".join(json_text(d.get("warningReason"), "The reason").split())
+            if warnings and len(reason) < 3:
+                raise ApiError(409, "Check that this report belongs to this run. " + ". ".join(warnings) + ". To continue, enter the reason (it is recorded).", "lab_report_warning", {"warnings": warnings})
             current = {x["code"]: x for x in coa_evaluate(conn, r)["rows"]}
             need_report = bool(float(get_setting_value(conn, "lab_result_require_report", 1) or 0))
             gated = {x["code"] for x in conn.execute("SELECT code FROM coa_specs WHERE release_rule IN ('pass','min')")}
@@ -11485,7 +12207,8 @@ class Handler(BaseHTTPRequestHandler):
                 added.append(analyte)
             release_log(conn, rid, "lab_results_added", user, capacity=None,
                         meaning="Laboratory results entered from report %s (%s)." % (report, lab_name),
-                        detail={"report": report, "lab": lab_name, "tests": added})
+                        comment=reason if warnings else None,
+                        detail=dict({"report": report, "lab": lab_name, "tests": added}, **({"warnings": warnings} if warnings else {})))
             self._lab_regate(conn, r, user)
             return self._lab_results_payload(conn, r)
         if len(seg) == 6 and seg[4].isdigit() and seg[5] == "void" and method == "POST":
@@ -15646,7 +16369,8 @@ class Handler(BaseHTTPRequestHandler):
             filled = len(items) - len(missing)
             sections.append({"key": sec["key"], "label": sec["label"], "total": len(items), "filled": filled,
                              "missing": missing, "done": bool(items) and not missing, "started": filled > 0})
-        return {"sections": sections, "separationV2": stages["_meta"]["separationV2"],
+        site = {"siteMetals": site_metals_public(conn, site_metals_for_run(conn, r))} if r["status"] == "draft" else {}      # KW-117: is the metals sample optional; warn about a source not approved
+        return {"sections": sections, "separationV2": stages["_meta"]["separationV2"], **site,
                 "requiredTotal": sum(x["total"] for x in sections),
                 "requiredFilled": sum(x["filled"] for x in sections),
                 "complete": all(x["done"] for x in sections)}
@@ -15976,6 +16700,7 @@ class Handler(BaseHTTPRequestHandler):
             release_log(conn, rid, "amendment_cancelled", user, capacity=None,
                         meaning="Amendment cancelled with no changes; the run is restored to its prior status.",
                         comment=comment, log_hash=now_hash, detail={"amendmentId": a["id"], "restoredTo": a["prior_state"]})
+            self._site_metals_hold(conn, conn.execute("SELECT * FROM production_runs WHERE id=?", (rid,)).fetchone(), user)      # KW-117: a site record may have failed while the log was open
         else:
             if not changes:
                 raise ApiError(409, "No changes were made - cancel the amendment instead")
@@ -16155,6 +16880,20 @@ class Handler(BaseHTTPRequestHandler):
             elif recorded != loss_report_hash(conn, lr["id"]):
                 add("error", "Loss reports", run, "Loss report %s no longer matches what the audit trail recorded: it was changed outside the application." % lr["report_no"],
                     "A Quality Manager should investigate; restore from a backup if needed. A mistake in a report is corrected with a new report, never by editing it.")
+        site_events = {}
+        for e in conn.execute("SELECT event_type, detail FROM release_events WHERE event_type IN (?,?,?) ORDER BY id", SITE_METALS_EVENTS):
+            d = json.loads(e["detail"]) if e["detail"] else {}
+            site_events.setdefault(d.get("recordId"), {})[e["event_type"]] = d.get("recordHash")
+        for x in conn.execute("SELECT * FROM site_metals_records ORDER BY id").fetchall():     # KW-117: each record, its results and its file must be what was signed
+            name = "Site metals record %s of %s" % (x["report_number"], source_label(conn, x["site_code"], x["species_code"], x["harvest_year"]))
+            evs, full = site_events.get(x["id"], {}), os.path.join(UPLOAD_DIR, x["stored_name"])
+            if "site_metals_" + x["status"] not in evs or (x["withdrawn_at"] and "site_metals_withdrawn" not in evs) or (not x["withdrawn_at"] and "site_metals_withdrawn" in evs):
+                add("error", "Site metals", None, name + " does not match the audit trail: a signature is missing.", "A Quality Manager should investigate; restore from a backup if needed.")
+            elif any(h != site_metals_hash(conn, x) for h in evs.values()):
+                add("error", "Site metals", None, name + " no longer matches what was signed: it was changed outside the application.",
+                    "A Quality Manager should investigate; restore from a backup if needed. A record is replaced by a new one, never edited.")
+            if not os.path.isfile(full) or file_sha256(full) != x["file_sha256"]:
+                add("error", "Site metals", None, name + ": its lab report file is missing or was changed.", "Restore the file from a backup or the records library.")
         if incomplete:
             issues.append({"severity": "info", "area": "Required fields", "runId": None, "run": None,
                            "message": "%d finalized run(s) are missing required production-log fields: %s."
@@ -16316,7 +17055,7 @@ class Handler(BaseHTTPRequestHandler):
         status = release_status(r, lots, last, am, gate, problems)
         all_early = r["release_state"] == "pending_release" and bool(early) and sum(l["qty"] for l in lots if l["status"] == "pending_release") <= 0
         if all_early:                                                          # KW-100: nothing is left to release: every unit left on a release for shipment
-            failed_metal = any(g["status"] == "fail" for g in gate if g["group"] == CONDITIONAL_CATEGORY)
+            failed_metal = gate_metals_failed(gate)
             where = ", ".join(dict.fromkeys(e["destination"] or "no destination" for e in early))
             nxt = ("A heavy-metals result FAILED and every unit has shipped (%s): assess the units for recall (Where did this product go?)." % where if failed_metal else
                    "Nothing is left to release. Heavy metals are not required for where this product went (%s). If heavy-metals results are entered and a result fails, assess the units for recall; "
@@ -16368,6 +17107,7 @@ class Handler(BaseHTTPRequestHandler):
                             "me": me, "currentLogHash": now_hash, "reviewedLogHash": r["release_review_hash"],
                             "logMatchesReview": matches,
                             "chain": release_verify_chain(conn), "gate": gate, "coaRows": coa_rows_for_review(conn, r), "organicConflicts": organic_conflicts(conn, r),
+                            "siteMetals": self._site_metals_of_run(conn, r), "metalsNotice": metals_sample_notice(conn, r),      # KW-117
                             "separateSigners": bool(float(get_setting_value(conn, "release_separate_signers", 0) or 0))})
                 return out
             if len(seg) == 5 and method == "POST" and seg[4] in ("review", "release", "reopen", "resubmit"):
@@ -16498,7 +17238,7 @@ class Handler(BaseHTTPRequestHandler):
                 gate = release_gate(conn, r)
                 blocked = [g for g in gate if not g["ok"]]
                 if blocked:                                       # heavy metals, microbial and TDS must pass: there is no override
-                    raise ApiError(409, "Release blocked - these must pass before a run can be released: " + "; ".join("%s: %s" % (g["name"], g["reason"]) for g in blocked)
+                    raise ApiError(409, "Release blocked - these must pass before a run can be released: " + gate_blocked_text(blocked)
                                    + ". Enter or correct them with the run's Lab results button. Not met: " + ", ".join(gate_unmet_categories(gate)) + ".", "release_gate")
                 lab = coa_evaluate(conn, r)["summary"]
                 gated = {g["name"] for g in gate if g["rule"] == "pass"}       # judged by the gate already; a 'min' test can still be over its upper limit
@@ -16509,6 +17249,11 @@ class Handler(BaseHTTPRequestHandler):
                 failed = [f for f in lab["failed"] if f not in gated]            # a test without a release rule (pH, ...) may still be released with a comment
                 if failed and not comment:
                     raise ApiError(400, "Results outside specification (%s). Enter a comment explaining why this lot is being released." % ", ".join(failed))
+            # KW-117: the exact site metals records this release rests on (a later replacement never changes what was used)
+            site_used = {"siteMetals": [{"recordId": x["record"]["id"], "site": x["site"], "species": x["species"], "harvestYear": x["year"], "label": x["label"], "labName": x["record"]["lab_name"],
+                                         "reportNumber": x["record"]["report_number"], "reportDate": x["record"]["report_date"], "reviewDate": x["record"]["review_date"],
+                                         "recordHash": site_metals_hash(conn, x["record"])} for x in site_metals_for_run(conn, r)["sources"]]
+                         } if any(g.get("via") == "site" for g in gate) else {}
             capacity = self._release_signer(conn, user, d, need_quality=True)
             if float(get_setting_value(conn, "release_separate_signers", 0) or 0):
                 rev = conn.execute("SELECT user_id FROM release_events WHERE run_id=? AND event_type='review_approved' ORDER BY id DESC LIMIT 1", (rid,)).fetchone()
@@ -16529,7 +17274,8 @@ class Handler(BaseHTTPRequestHandler):
                             if failed else "I confirm this product conforms to specification and is released for sale.",
                             comment=comment, log_hash=now_hash,
                             detail=dict({"from": "pending_release", "to": "released", "lots": moved, "gate": [
-                                {k: g[k] for k in ("code", "name", "rule", "spec", "result", "status")} for g in gate]}, **({"outOfSpec": failed} if failed else {})))
+                                {k: g[k] for k in ("code", "name", "rule", "spec", "result", "status", "via") if k in g} for g in gate]},
+                                        **dict({"outOfSpec": failed} if failed else {}, **site_used)))
             else:
                 moved = self._set_lot_status(conn, rid, ("pending_release",), "hold")
                 conn.execute("UPDATE production_runs SET release_state='rejected' WHERE id=?", (rid,))
@@ -16810,7 +17556,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _check_storage_room(self, conn, nbytes):
         """Refuse an upload that would fill the document store or the disk (every user can upload, and the disk is shared with the database)."""
-        used = sum(conn.execute("SELECT COALESCE(SUM(size),0) FROM %s%s" % (t, " WHERE purged_at IS NULL" if t in ("run_attachments", "tote_attachments") else "")).fetchone()[0] for t in ("run_attachments", "tote_attachments", "receipt_attachments", "supplier_documents", "sop_documents", "sds_documents", "document_revisions", "library_inbox"))
+        used = sum(conn.execute("SELECT COALESCE(SUM(size),0) FROM %s%s" % (t, " WHERE purged_at IS NULL" if t in ("run_attachments", "tote_attachments") else "")).fetchone()[0] for t in ("run_attachments", "tote_attachments", "receipt_attachments", "supplier_documents", "site_metals_records", "sop_documents", "sds_documents", "document_revisions", "library_inbox"))
         if used + nbytes > MAX_UPLOAD_TOTAL_BYTES:
             raise ApiError(507, "The document store is full (%d MB used of %d MB). Ask an administrator to remove old documents."
                            % (used // (1024 * 1024), MAX_UPLOAD_TOTAL_BYTES // (1024 * 1024)))
@@ -16828,7 +17574,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         since = (utcnow() - datetime.timedelta(hours=24)).replace(microsecond=0).isoformat() + "Z"
         used = sum(conn.execute("SELECT COALESCE(SUM(size),0) FROM %s WHERE uploaded_by=? AND uploaded_at>=?" % t, (uploaded_by, since)).fetchone()[0]
-                   for t in ("run_attachments", "tote_attachments", "receipt_attachments", "supplier_documents"))
+                   for t in ("run_attachments", "tote_attachments", "receipt_attachments", "supplier_documents", "site_metals_records"))
         if used + nbytes > limit_mb * 1024 * 1024:
             raise ApiError(429, "You have reached the upload limit for today (%d MB in 24 hours). Try again later, or ask an administrator to raise it." % limit_mb, "upload_quota")
 
@@ -17975,7 +18721,10 @@ class Handler(BaseHTTPRequestHandler):
                            (spid, run_id)).fetchone()
         if not row:
             raise ApiError(404, "Sample point entry not found")
-        if row["min_qty"]:
+        run = conn.execute("SELECT * FROM production_runs WHERE id=?", (run_id,)).fetchone()
+        # KW-117: the metals sample is optional while the run is being logged and every site + species in it has an approved site metals record
+        optional = row["description"] == METALS_SAMPLE and run["status"] == "draft" and site_metals_for_run(conn, run)["covered"]
+        if row["min_qty"] and not optional:
             raise ApiError(409, "This is a required sample (%s, %s) and can't be removed. Optional samples can still be added and removed." % (row["type"], row["description"]))
         conn.execute("DELETE FROM run_sample_points WHERE id=?", (spid,))
         return {"samplePoints": self._sample_points_public(conn, run_id)}
@@ -18514,8 +19263,12 @@ class Handler(BaseHTTPRequestHandler):
         # Required-field gate: every required production-log field must have a
         # value. Raising here rolls the whole finalize back (single transaction),
         # so a run missing data is never half-finalized.
-        problems = self._required_problems(
-            conn, conn.execute("SELECT * FROM production_runs WHERE id=?", (run_id,)).fetchone())
+        done = conn.execute("SELECT * FROM production_runs WHERE id=?", (run_id,)).fetchone()
+        problems = self._required_problems(conn, done)
+        if existing and not hist and not loss and not conn.execute("SELECT 1 FROM run_sample_points WHERE run_id=? AND description=?", (run_id, METALS_SAMPLE)).fetchone():
+            site = site_metals_for_run(conn, done)                       # KW-117: the metals sample may be left out only when every source is approved
+            if not site["covered"]:
+                problems += "\n• Samples: a '%s' sample is needed (%s)" % (METALS_SAMPLE, site["reason"])
         if problems and not hist and not loss:
             raise ApiError(400, "Cannot finalize - required fields are missing:" + problems)
         if hist:                                                         # a historical log is as complete as the old records are: what is missing is written down, not enforced
@@ -18913,7 +19666,7 @@ class Handler(BaseHTTPRequestHandler):
                 run = conn.execute("SELECT * FROM production_runs WHERE id=?", (it["run_id"],)).fetchone() if it["run_id"] else None
                 if run and run["release_state"] not in ("legacy", "released"):
                     raise ApiError(400, "%s: its production run has not been released - use Product Release. Nothing was changed." % it["fg_lot_number"])
-                problems = release_conformance_problems(conn, run) if run and run["release_state"] == "released" else None
+                problems = None if not run else release_conformance_problems(conn, run) if run["release_state"] == "released" else site_metals_problems(conn, run)
                 if problems:
                     raise ApiError(409, "%s cannot be released from hold - the release gate is not met: %s. Enter or correct the lab results with the run's Lab results button. Nothing was changed."
                                    % (it["fg_lot_number"], "; ".join(problems)), "release_gate")
@@ -19404,7 +20157,7 @@ class Handler(BaseHTTPRequestHandler):
         # Restocked units return to sellable stock only if the run is still released.
         run = conn.execute("SELECT * FROM production_runs WHERE id=?", (fg["run_id"],)).fetchone()
         back = "on_hand" if (not run or run["release_state"] in (None, "legacy", "released")) else "pending_release"
-        if run and run["release_state"] == "released" and release_conformance_problems(conn, run):
+        if run and (release_conformance_problems(conn, run) if run["release_state"] == "released" else site_metals_problems(conn, run)):
             back = "hold"                                                 # a released run whose results no longer pass: its other lots are on hold for the same reason
         # units coming back to a lot that was disposed in the meantime need a Quality decision: hold them
         status = back if fg["status"] == "sold" and nq > 0 else ("hold" if fg["status"] == "disposed" and nq > 0 else fg["status"])

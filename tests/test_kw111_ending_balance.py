@@ -134,7 +134,7 @@ def test_after_every_kind_of_change_the_report_equals_the_live_stock(srv, admin,
     rid, f = finalize_run(admin, ids[2:4], pack=(("New 1,000 L IBC Tote", 5),))
     assert f.ok, f.text
     same_as_live(srv, admin)
-    assert admin.post("/api/dispose", {"type": "tote", "itemIds": ids[4:5], "reason": "spoiled"}).ok
+    assert admin.post("/api/dispose", {"type": "tote", "itemIds": ids[4:5], "reason": "spoiled", "date": rep["asOf"]}).ok             # the app always sends the Pacific day; the server's own default is UTC on CI
     same_as_live(srv, admin)
     sql(srv, "UPDATE fg_lots SET status='on_hand' WHERE run_id=?", (rid,))
     sql(srv, "UPDATE production_runs SET release_state='legacy' WHERE id=?", (rid,))
@@ -151,7 +151,7 @@ def test_after_every_kind_of_change_the_report_equals_the_live_stock(srv, admin,
     same_as_live(srv, admin)
     assert admin.put("/api/shipments/%d" % sql(srv, "SELECT MAX(id) FROM shipments")[0][0], {"status": "cancelled"}).ok                 # the units come back: nothing else records when
     same_as_live(srv, admin)
-    assert admin.post("/api/dispose", {"type": "fg", "itemIds": [lot], "reason": "leak"}).ok
+    assert admin.post("/api/dispose", {"type": "fg", "itemIds": [lot], "reason": "leak", "date": rep["asOf"]}).ok
     rep = same_as_live(srv, admin)
     assert len(rows(rep, "writeOffs")) == 2 and {r["Reason"] for r in rows(rep, "writeOffs")} == {"spoiled", "leak"}
     assert admin.delete("/api/totes/%d" % ids[5]).ok

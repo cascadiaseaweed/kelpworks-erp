@@ -24,7 +24,7 @@ async function api(method, path, body, extra) {
   // keepSession (KW-101, the draft autosave): an expired session does NOT sign the person out and wipe the window; the caller says so and offers reSignIn() instead
   if (res.status === 401 && extra && extra.keepSession) { const err = new Error(data.error || 'Session expired'); err.code = 'session_expired'; throw err; }
   if (res.status === 401) { if (State.token) logout(data.code === 'idle_timeout' ? data.error : null); throw new Error(data.error || 'Session expired'); }     // (already signed out: a late request must not wipe the sign-in message)
-  if (!res.ok) { const err = new Error(data.error || ('HTTP ' + res.status)); err.code = data.code; if (data.duplicates) err.duplicates = data.duplicates; if (data.problems) { err.problems = data.problems; err.problemCount = data.problemCount; } throw err; }
+  if (!res.ok) { const err = new Error(data.error || ('HTTP ' + res.status)); err.code = data.code; if (data.duplicates) err.duplicates = data.duplicates; if (data.warnings) err.warnings = data.warnings; if (data.problems) { err.problems = data.problems; err.problemCount = data.problemCount; } throw err; }
   return data;
 }
 
@@ -3703,7 +3703,7 @@ function buildSampleSummaryCard(initialItems) {
     async refresh(runId) { if (!runId) return; try { draw((await api('GET', '/production/' + runId + '/sample-points')).samplePoints); } catch (e) { /* non-critical */ } },
   };
 }
-function buildSamplePointsSection(initial, getRunId, processingLot, getCollectedAt, stage) {
+function buildSamplePointsSection(initial, getRunId, processingLot, getCollectedAt, stage, siteMetals) {
   function filterStage(list) { return (list || []).filter(s => (s.stage || 'homogenization') === stage); }
   let items = filterStage(initial);
   const tbody = el('tbody', {});
@@ -3752,20 +3752,25 @@ function buildSamplePointsSection(initial, getRunId, processingLot, getCollected
         patch(it.id, { qty: q });
       });
       const containerSel = selectCell(sampleContainerOptions(it.container), it.container, () => patch(it.id, { container: containerSel.value }));
-      const removeBtn = it.required ? el('span', { class: 'help', title: 'A required sample: it can be added to but not removed or reduced below ' + floor }, '🔒 required') : el('button', {
+      // KW-117: while the run is being logged the metals sample may be left out when every site + species in it is approved
+      const optional = it.required && it.description === 'Metals & Nutrients' && !!(siteMetals && siteMetals.view && siteMetals.view.covered);
+      const removeBtn = it.required && !optional ? el('span', { class: 'help', title: 'A required sample: it can be added to but not removed or reduced below ' + floor }, '🔒 required') : el('button', {
         type: 'button', class: 'icon-btn remove', title: 'Remove sample', onclick: async () => {
           if (!confirm('Remove this sample?')) return;
-          const rid = await getRunId();
-          const r = await api('DELETE', '/production/' + rid + '/sample-points/' + it.id);
-          items = filterStage(r.samplePoints); draw();
+          try {
+            const rid = await getRunId();
+            const r = await api('DELETE', '/production/' + rid + '/sample-points/' + it.id);
+            items = filterStage(r.samplePoints); status.textContent = ''; draw();
+          } catch (e) { status.textContent = e.message; }
         }
       }, '−');
       tbody.append(el('tr', {},
         el('td', {}, typeSel), el('td', {}, descSel), el('td', {}, qtyInp), el('td', {}, containerSel),
-        el('td', { style: 'display:flex;gap:6px;justify-content:flex-end' }, removeBtn)));
+        el('td', { style: 'display:flex;gap:6px;justify-content:flex-end' }, optional ? el('span', { class: 'help' }, 'optional: sites approved') : null, removeBtn)));
     });
   }
   draw();
+  if (siteMetals) siteMetals.redraw = draw;
   const addBtn = el('button', {
     type: 'button', class: 'icon-btn add', title: 'Add sample', onclick: async () => {
       try {
@@ -4909,6 +4914,17 @@ async function openRun(draftSummary, opts) {
   stabFilterSel.addEventListener('change', () => filterTotes());
   const pickFilters = { site: '', location: '', grade: '' };
   const pickHost = el('div', { class: 'tote-pick' });
+  // KW-117: what the site metals records say about the totes chosen so far (asked again whenever the choice changes; the sample table redraws, its metals sample may become optional)
+  const siteMetals = { view: null, redraw: null, gen: 0 }, siteMetalsHost = el('div', {});
+  async function refreshSiteMetals(ids) {
+    const gen = ++siteMetals.gen;
+    let view = null;
+    try { view = ids.length ? await api('GET', '/site-metals/check?toteIds=' + ids.join(',')) : null; } catch (e) { return; }
+    if (gen !== siteMetals.gen) return;
+    siteMetals.view = view; siteMetalsHost.innerHTML = '';
+    const banner = siteMetalsBanner(view); if (banner) siteMetalsHost.append(banner);
+    if (siteMetals.redraw) siteMetals.redraw();
+  }
   const summary = el('div', { class: 'summary-line' });
   let pickFilteredCount = 0;
   const feedstockHost = el('div', {});
@@ -5080,6 +5096,7 @@ async function openRun(draftSummary, opts) {
   async function renderFeedstockCards() {
     const gen = ++feedstockRenderGen;
     const chosen = totes.filter(t => selected.has(t.id));
+    if (!(draft && draft.historical)) refreshSiteMetals(chosen.map(t => t.id));
     // A tote with no in-memory characterization yet this session (never
     // edited/saved here) is pre-filled from its most recently captured
     // values, if any, so re-selecting an already-characterized tote doesn't
@@ -5236,7 +5253,7 @@ async function openRun(draftSummary, opts) {
     el('div', { class: 'qc-check-subtitle' }, 'LKE characterization'),
     rfield('packaging', 'sampleCollectedAt', 'Collection date and time', packagingSampleCollectedInp),
     buildSamplePointsSection(draft?.samplePoints || [], ensureRunId, draft?.processingLot,
-      () => packagingSampleCollectedInp.value, 'packaging'));
+      () => packagingSampleCollectedInp.value, 'packaging', siteMetals));
   const packagingQcStatus = el('span', { class: 'help' });
   const packagingQcSaveBtn = el('button', {
     type: 'button', class: 'secondary section-save', onclick: async () => {
@@ -5299,7 +5316,7 @@ async function openRun(draftSummary, opts) {
       el('div', { class: 'accordion-body' },
         ...(mayChange() ? [field('Filter totes', generalFilterInp),
         field('Stabilization method', stabFilterSel),
-        el('div', { class: 'help' }, reqLabel('Select at least one tote'))] : []), pickHost, summary,
+        el('div', { class: 'help' }, reqLabel('Select at least one tote'))] : []), pickHost, summary, siteMetalsHost,
         el('h4', { style: 'margin:14px 0 4px;font-size:13px' }, 'Feedstock characterization'), feedstockHost)),
     homogenizationSection, extractionSection, separationSection,
     pasteurizationSection.box,
@@ -5665,9 +5682,10 @@ const RELEASE_EVENTS = {
   amendment_cancelled: 'Amendment cancelled', fg_lot_sku_assigned: 'SKU assigned to finished goods', integrity_repair: 'Integrity repair applied',
   rebaseline: 'Log hash re-baselined (snapshot format change)', historical_entry: 'Entered retrospectively (historical run)',
   lab_results_added: 'Lab results entered', lab_result_voided: 'Lab result VOIDED',
-  fg_lot_edited: 'Finished-goods lot edited', shipment_corrected: 'Shipment corrected (units or ship date)', lab_result_hold: 'Lots put on HOLD (lab result changed after release)',
+  fg_lot_edited: 'Finished-goods lot edited', shipment_corrected: 'Shipment corrected (units or ship date)', lab_result_hold: 'Lots put on HOLD (results no longer pass)',
   release_for_shipment: 'CONDITIONAL RELEASE for a shipment (heavy metals pending)',
   loss_opened: 'LOSS REPORT opened', loss_confirmed: 'LOSS confirmed by Production', loss_closed: 'LOSS closed by Quality',
+  site_metals_approved: 'Site metals record APPROVED', site_metals_failed: 'Site metals record FAILED', site_metals_withdrawn: 'Site metals record WITHDRAWN',
 };
 const shortHash = h => h ? h.slice(0, 10) + '…' : '—';
 // ---- KW-94: the release workflow as one status line, a checklist and hold reasons. The server decides all of it (`releaseStatus`, `checklist`, `holdInfo` on each lot); these only draw it. ----
@@ -5738,6 +5756,7 @@ async function pageRelease(v) {
   const r = await api('GET', '/release');
   v.append(el('div', { class: 'page-head' }, el('h2', {}, 'Product Release'),
     el('div', { class: 'actions' },
+      el('button', { class: 'secondary', onclick: () => openSiteMetals() }, 'Site metals'),
       canIntegrity() ? el('button', { class: 'secondary', onclick: openIntegrityCheck }, 'Data integrity check') : null,
       el('button', { class: 'secondary', onclick: async () => {
         const c = await api('GET', '/release/verify');
@@ -5911,7 +5930,8 @@ async function openReleaseRun(id) {
   const noReport = coa.filter(x => x.status && x.basis !== 'run' && !x.attachmentId).length;
   const statusBadge = x => !x.status ? badge('sold', 'No result') : x.status === 'pass' ? badge('on_hand', 'PASS') : x.status === 'fail' ? badge('hold', 'FAIL') : badge('low', x.status === 'review' ? 'REVIEW' : 'Not evaluated');
   const gateByCode = Object.fromEntries(d.gate.map(g => [g.code, g]));
-  const waiting = coa.filter(x => !x.status && gateByCode[x.code]);          // no result yet, and a result is a release condition
+  const bySite = coa.filter(x => !x.status && x.viaSite);                   // KW-117: met by a site analysis, never shown as a result of this lot
+  const waiting = coa.filter(x => !x.status && !x.viaSite && gateByCode[x.code]);          // no result yet, and a result is a release condition
   body.append(el('div', { class: 'sign-box' }, el('h4', {}, 'Lab results — every result on the Certificate of Analysis must pass'),
     el('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
       el('b', {}, passing + ' of ' + tested.length + ' results pass'),
@@ -5924,12 +5944,15 @@ async function openReleaseRun(id) {
         x.basis === 'run' ? el('span', { class: 'muted' }, x.source || 'Production log') : (x.attachmentId ? el('a', { href: attDownloadUrl(id, x.attachmentId, false), target: '_blank', rel: 'noopener' }, '📎 ' + (x.reportNumber || 'report')) : el('span', { class: 'muted' }, 'none attached')),
         el('span', {}, statusBadge(x), g ? el('div', { class: 'muted' }, g.ok ? 'release gate: met' : 'release gate: NOT met') : null)];
     }), [false, false, false, false, false]) : el('div', { class: 'help' }, 'No lab results are on file yet.'),
+    bySite.length ? el('details', { style: 'margin-top:6px' }, el('summary', {}, bySite.length + ' heavy metals are met by the site analysis (not results of this lot)'),
+      table(['Test', 'Specification', 'Site analysis'], bySite.map(x => [x.name, x.specText || '—', x.viaSite.replace(/^Site analysis: /, '')]), [false, false, false])) : null,
     waiting.length ? el('div', { class: 'help', style: 'margin-top:6px' }, el('b', {}, 'Still needed for release (' + waiting.length + '): '), waiting.map(x => x.name).join(', ')) : null,
     el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px' },
       el('button', { type: 'button', onclick: () => openLabResults(d.run) }, mayChange() ? 'Upload / enter lab results…' : 'Lab results'),
       el('button', { type: 'button', class: 'secondary', onclick: () => window.open(coaPdfUrl(id, false), '_blank') }, 'View CoA')),
     d.lab.failed.length ? el('div', { class: 'help', style: 'color:var(--danger);font-weight:600;margin-top:6px' },
       'Outside specification: ' + d.lab.failed.join(', ') + '. A comment is required to release this lot.') : null));
+  if (coa.some(x => x.group === 'metals')) body.append(siteMetalsRunBox(d.siteMetals, d.metalsNotice));            // KW-117
   const integrity = [];
   if (d.logMatchesReview === true) integrity.push('Production log unchanged since review (hash ' + shortHash(d.reviewedLogHash) + ').');
   if (d.logMatchesReview === false) integrity.push('WARNING: the production log no longer matches the log that was reviewed.');
@@ -6034,6 +6057,184 @@ async function openReleaseRun(id) {
     el('button', { type: 'button', class: 'secondary', onclick: () => printReleaseRecord(d) }, '🖨 Print release record'), ' ',
     el('button', { type: 'button', class: 'secondary', onclick: () => openRecallReport(d) }, 'Where did this product go?')));
   modal('Product release — ' + d.lot, body, async () => { render(); }, 'Close', { wide: true, noCancel: true });
+}
+
+/* ---------------- Site metals (KW-117) ---------------- */
+// Heavy metals approved once per site + species + harvest year, on finished extract. The SERVER owns every rule (state, review date, what is held); these windows draw it and send a Quality Manager's signature.
+// A record is never edited or deleted: a new one replaces it, and its history stays.
+const SITE_METALS_TONE = { approved: 'on_hand', overdue: 'hold', not_passing: 'hold', failed: 'low', withdrawn: 'low', none: 'sold' };
+const siteMetalsBadge = s => badge(s.dueSoon ? 'pending_release' : SITE_METALS_TONE[s.state] || 'sold', s.dueSoon ? 'Approved, review due soon' : s.stateLabel);
+const siteReportUrl = id => '/api/site-metals/' + id + '/attachments/' + id + '/download?token=' + encodeURIComponent(dlToken());
+const siteReportLink = r => r ? el('a', { href: siteReportUrl(r.id), target: '_blank', rel: 'noopener', onclick: e => e.stopPropagation() }, '📎 ' + r.reportNumber) : '—';
+const redLines = list => (list || []).map(w => el('div', { style: 'color:var(--danger);font-weight:600' }, '⚠ ' + w));
+// The run window: what the site records say about the totes chosen so far (nothing is drawn while no tote is chosen).
+function siteMetalsBanner(view) {
+  if (!view || (!view.sources.length && !view.untraced.length)) return null;
+  if (view.covered) return el('div', { class: 'help', style: 'margin:8px 0;color:var(--accent-text);font-weight:600' },
+    '✓ Heavy metals: ' + view.sources.map(s => s.label).join('; ') + ' approved. The “Metals & Nutrients” sample is optional for this run.');
+  return el('div', { class: 'sign-box', style: 'border-color:var(--danger)' }, el('h4', {}, '⚠ Heavy metals: not every site and harvest year is approved'),
+    ...view.sources.filter(s => !s.ok).map(s => el('div', {}, s.reason + '.')),
+    view.untraced.length ? el('div', {}, 'The site, species and harvest year of ' + view.untraced.join(', ') + ' cannot be traced.') : null,
+    el('div', { class: 'help' }, 'You can go on, but the “Metals & Nutrients” sample is required, and this run cannot be released until its own heavy-metals results pass or every site, species and harvest year in it is approved.'));
+}
+// Product Release and Lab results: where the metals of this run stand with the site records.
+function siteMetalsRunBox(view, notice) {
+  const used = view.used || [], warn = view.sources.flatMap(s => s.warnings);
+  return el('div', { class: 'sign-box' }, el('h4', {}, 'Heavy metals: site analysis'),
+    notice ? el('div', { style: 'font-weight:600;color:var(--fg-8a5a00);margin-bottom:4px' }, 'ℹ ' + notice) : null,
+    ...view.sources.map(s => el('div', { style: 'margin:4px 0' }, el('b', {}, s.label), ' ', siteMetalsBadge(s), ' ',
+      s.record ? el('span', {}, siteReportLink(s.record), ' ' + s.record.reportDate + (s.record.reviewDate ? ' · review by ' + s.record.reviewDate : '')) : null,
+      s.ok ? null : el('div', { class: 'help' }, s.reason))),
+    view.untraced.length ? el('div', { style: 'color:var(--danger)' }, 'Cannot be traced to a site, species and harvest year: ' + view.untraced.join(', ')) : null,
+    ...redLines(warn),
+    used.length ? el('div', { class: 'help' }, 'Used at release: ' + used.map(u => u.label + ', report ' + u.reportNumber + ' (' + u.reportDate + ')').join('; ')) : null,
+    el('div', { class: 'help' }, 'A site analysis is not a result of this lot. The run’s own heavy-metals results come first: a failed one always blocks release.'));
+}
+async function openSiteMetals() {
+  const body = el('div', {}), opened = new Set();          // the cards opened by hand stay open when the list is redrawn
+  async function draw() {
+    const d = await api('GET', '/site-metals'), isQM = d.canSign;
+    body.innerHTML = '';
+    body.append(el('div', { class: 'help' }, 'One heavy-metals analysis of finished extract covers all product made from the same site, species and harvest year. It counts for ' + d.reviewMonths
+      + ' months from the lab report date. A run with several sites, species or harvest years needs an approved record for each one, or its own passing results.'));
+    if (!(d.applicationRate > 0)) body.append(...redLines(['The product application rate is not set (Calculations page), so heavy metals cannot be judged and no record can be approved.']));
+    if (isQM) body.append(el('div', { style: 'margin:8px 0' }, el('button', { type: 'button', onclick: () => newSiteMetals(d, null, draw) }, '+ New site metals record')));
+    else body.append(el('div', { class: 'help' }, 'Only a Quality Manager can approve or withdraw a record.'));
+    // Laid out like Feedstock Inventory's Grouped view: a heading per harvest year (newest first), a title per species, one card per site that opens to its details.
+    if (!d.sources.length) { body.append(el('div', { class: 'help' }, 'No feedstock has been checked in yet.')); return; }
+    const by = (rows, key) => { const m = new Map(); rows.forEach(s => m.set(key(s), (m.get(key(s)) || []).concat(s))); return [...m]; };
+    const totals = rows => rows.length + (rows.length === 1 ? ' site' : ' sites') + ' · ' + rows.filter(s => s.ok).length + ' approved';
+    const cards = [];
+    const foldBtn = el('button', { type: 'button', class: 'ghost sc-fold', onclick: () => { const open = !cards.some(c => c.open); cards.forEach(c => { c.open = open; }); syncFold(); } });
+    const syncFold = () => { foldBtn.textContent = cards.some(c => c.open) ? 'Collapse all' : 'Expand all'; };
+    const siteCard = s => {
+      const key = [s.year, s.species, s.site].join('|'), warns = (s.warnings || []).length;
+      const card = el('details', { class: 'run-row stab-card' },
+        el('summary', {}, el('span', { class: 'rr-lot' }, s.year + ' ' + siteName(s.site)), siteMetalsBadge(s),
+          el('span', { class: 'rr-sku muted' }, s.record ? 'Report ' + s.record.reportNumber + (s.record.reviewDate ? ' · review by ' + s.record.reviewDate : '') : 'No report yet'),
+          el('span', { class: 'rr-flags' }, warns ? el('span', { style: 'color:var(--danger);font-weight:600' }, '⚠ ' + warns + (warns === 1 ? ' warning' : ' warnings')) : null,
+            s.waiting.length ? badge('pending_release', s.waiting.length + (s.waiting.length === 1 ? ' run waiting' : ' runs waiting')) : null)),
+        el('div', { class: 'rr-body' }, ...redLines(s.warnings),
+          el('div', { class: 'summary-line' }, el('span', {}, 'Report: ', siteReportLink(s.record)), sl('Report date', s.record ? s.record.reportDate : '—'), sl('Review by', s.record && s.record.reviewDate || '—'),
+            sl('Runs waiting', s.waiting.length ? s.waiting.map(w => w.run).join(', ') : '—')),
+          el('div', { style: 'margin:8px 0' }, el('button', { type: 'button', class: 'secondary', onclick: () => openSiteMetalsSource(s, d, draw) }, 'Open record'))));
+      card.open = opened.has(key);
+      card.addEventListener('toggle', () => { card.open ? opened.add(key) : opened.delete(key); syncFold(); });
+      cards.push(card);
+      return card;
+    };
+    body.append(el('div', { style: 'margin:8px 0' }, foldBtn));
+    by(d.sources, s => String(s.year)).sort((a, b) => newestYearFirst(a[0], b[0])).forEach(([year, inYear]) => {
+      body.append(el('h3', { class: 'month-head' }, year, el('span', { class: 'muted sc-total' }, totals(inYear))));
+      by(inYear, s => speciesName(s.species)).sort((a, b) => a[0].localeCompare(b[0])).forEach(([name, rows]) => {
+        body.append(el('div', { class: 'sc-species-head' }, el('b', {}, name), el('span', { class: 'muted sc-total' }, totals(rows))));
+        rows.sort((a, b) => siteName(a.site).localeCompare(siteName(b.site))).forEach(s => body.append(siteCard(s)));
+      });
+    });
+    syncFold();
+  }
+  await draw();
+  modal('Site metals', body, async () => { if (State.tab === 'release') render(); }, 'Close', { wide: true, xwide: true, noCancel: true });
+}
+async function openSiteMetalsSource(s0, d, after) {
+  const body = el('div', {}), isQM = d.canSign;
+  const url = '/site-metals/source?site=' + encodeURIComponent(s0.site) + '&species=' + encodeURIComponent(s0.species) + '&year=' + s0.year;
+  async function draw() {
+    const s = await api('GET', url);
+    const again = async () => { await draw(); await after(); };
+    body.innerHTML = '';
+    body.append(el('div', { class: 'summary-line' }, el('span', {}, 'Status: ', siteMetalsBadge(s)), sl('Review by', s.record && s.record.reviewDate || '—')));
+    if (!s.ok) body.append(el('div', { style: 'margin:6px 0' }, s.reason + '.'));
+    body.append(...redLines(s.warnings));
+    if (isQM) body.append(el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin:8px 0' },
+      isQM && el('button', { type: 'button', onclick: () => newSiteMetals(d, { site: s.site, species: s.species, year: s.year }, again) }, '+ New record from a lab report'),
+      isQM && s.record && s.record.status === 'approved' && !s.record.withdrawnAt ? el('button', { type: 'button', class: 'secondary', onclick: () => withdrawSiteMetals(s, again) }, 'Withdraw this record…') : null));
+    if (s.candidates.length) body.append(el('h4', { style: 'margin:12px 0 4px' }, 'Runs with their own heavy-metals results'), table(['Run', 'Report', 'Can become a site record', ''],
+      s.candidates.map(c => [mono(c.run), c.reportNumber ? c.reportNumber + ' · ' + c.reportDate : '—', c.ok ? 'Yes' : el('div', { style: 'white-space:normal;max-width:420px' }, 'No. ' + c.reason),
+        c.ok && isQM ? el('button', { type: 'button', class: 'secondary', onclick: () => siteMetalsFromRun(c.runId, again) }, 'Use this run…') : '']), [false, false, false, false]));
+    if (s.failedRuns.length) body.append(el('h4', { style: 'margin:12px 0 4px' }, 'Runs that failed their own heavy metals'), table(['Run', 'Failed'], s.failedRuns.map(x => [mono(x.lot), x.failed.join(', ')]), [false, false]));
+    const lots = s.affected.flatMap(a => a.lots.map(l => [mono(a.run), a.releaseLabel, mono(l.lot), num(fmt(l.qty)), fgStatusBadge(l.status), a.ownResults ? 'Yes' : 'No']));
+    const shipped = s.affected.flatMap(a => a.shipped.map(x => [mono(a.run), mono(x.lot), num(fmt(x.qty)), x.shipment, x.shipDate || '—', x.customer || '—', a.ownResults ? 'Yes' : 'No']));
+    body.append(el('h4', { style: 'margin:12px 0 4px' }, 'Product on site made from this source'), lots.length ? table(['Run', 'Release status', 'Lot', 'Units', 'Lot status', 'Own passing metals'], lots, [false, false, false, true, false, false]) : el('div', { class: 'help' }, 'None.'));
+    body.append(el('h4', { style: 'margin:12px 0 4px' }, 'Shipped product made from this source (recall list)'), shipped.length ? table(['Run', 'Lot', 'Units', 'Shipment', 'Date', 'Customer', 'Own passing metals'], shipped, [false, false, true, false, false, false, false]) : el('div', { class: 'help' }, 'None.'));
+    body.append(el('h4', { style: 'margin:12px 0 4px' }, 'Every record (' + s.history.length + ')'));
+    if (!s.history.length) body.append(el('div', { class: 'help' }, 'None yet.'));
+    s.history.forEach(r => body.append(el('details', { class: 'accordion' }, el('summary', {}, (r.withdrawnAt ? 'WITHDRAWN' : r.status === 'failed' ? 'FAILED' : 'Approved') + ' · report ' + r.reportNumber + ' · ' + r.reportDate + ' · signed by ' + r.signedBy + ', ' + fmtWhen(r.signedAt)),
+      el('div', { class: 'accordion-body' }, el('div', { class: 'summary-line' }, el('span', {}, 'Report: ', siteReportLink(r)), sl('Lab', r.labName), sl('Lab sample ID', r.sampleRef || '—'), sl('Review by', r.reviewDate || '—'), sl('From run', r.sourceRun || '—')),
+        r.comment ? el('div', {}, 'Comment: ' + r.comment) : null, r.withdrawnAt ? el('div', { style: 'color:var(--danger)' }, 'Withdrawn by ' + r.withdrawnBy + ', ' + fmtWhen(r.withdrawnAt) + ': ' + r.withdrawnReason) : null,
+        siteMetalsResultTable(r.results)))));
+  }
+  await draw();
+  modal('Site metals: ' + s0.label, body, async () => {}, 'Close', { wide: true, xwide: true, noCancel: true });
+}
+const siteMetalsResultTable = rows => table(['Test', 'Limit', 'Result', 'Loading (kg/ha)', 'Method', 'Status today'], rows.map(x => [x.name, x.specText, x.resultText, x.loadingText || '—', x.method || '—', coaStatusBadge(x)]), [false, false, false, false, false, false]);
+function withdrawSiteMetals(s, after) {
+  const reason = el('textarea', { rows: 2, placeholder: 'Why can this record no longer be used?' }), pw = el('input', { type: 'password', autocomplete: 'off' });
+  modal('Withdraw the site metals record of ' + s.label, el('div', {}, el('div', { class: 'help' }, 'The record stops counting at once. Unsold released product made from this site, species and harvest year goes on Hold (runs with their own passing metals are not affected), and shipped units are listed for recall. '
+    + 'A new analysis must pass before the source can be used again. This cannot be undone.'), field(reqLabel('Reason'), reason), field(reqLabel('Password'), pw)),
+    async () => { await api('POST', '/site-metals/' + s.record.id + '/withdraw', { reason: reason.value, password: pw.value }); toast('Record withdrawn'); await after(); }, 'Sign and withdraw');
+}
+// Shared by both ways in: the outcome depends on the results, and the text says so before signing.
+const SITE_METALS_ATTEST = 'By signing I confirm this report is an analysis of finished extract made only from this site, species and harvest year. If every heavy metal passes, the record is approved. If any fails, it is recorded as FAILED: '
+  + 'the source stops at once and unsold released product made from it goes on Hold.';
+function siteMetalsDone(r) { toast(r.state === 'approved' ? 'Site metals record approved' : 'Recorded: ' + r.stateLabel, r.state !== 'approved'); }
+async function siteMetalsFromRun(runId, after) {
+  const p = await api('GET', '/site-metals/from-run/' + runId);
+  const review = el('input', { type: 'date' }), comment = el('textarea', { rows: 2, placeholder: 'Needed when the current record failed or was withdrawn' }), pw = el('input', { type: 'password', autocomplete: 'off' });
+  modal('Site metals record from ' + p.run, el('div', {}, el('div', { class: 'summary-line' }, sl('Harvest year, site and species', p.label), sl('Lab', p.labName), sl('Report', p.reportNumber), sl('Report date', p.reportDate), sl('Lab sample ID', p.sampleRef || '—')),
+    table(['Test', 'Result'], p.results.map(x => [x.name, x.resultText]), [false, false]),
+    el('div', { class: 'help' }, 'The results and a copy of ' + p.filename + ' are taken from the run.'),
+    field('Review date (blank = the full review interval)', review), field('Comment', comment), el('div', { class: 'sign-attest' }, SITE_METALS_ATTEST), field(reqLabel('Password'), pw)),
+    async () => { siteMetalsDone(await api('POST', '/site-metals', { fromRunId: runId, reviewDate: review.value, comment: comment.value, password: pw.value })); await after(); }, 'Sign', { wide: true });
+}
+async function newSiteMetals(d, preset, after) {
+  const { labs } = await api('GET', '/labs');
+  const siteSel = selectFrom('', [['', '— site —'], ...activeSites().map(s => [s.code, s.name])]), spSel = selectFrom('', [['', '— species —'], ...(State.ref.species || []).filter(s => s.code !== 'MIX').map(s => [s.code, speciesName(s.code)])]);
+  if (preset) {
+    if (![...siteSel.options].some(o => o.value === preset.site)) siteSel.append(el('option', { value: preset.site }, siteName(preset.site)));
+    siteSel.value = preset.site; spSel.value = preset.species;
+  }
+  const year = el('input', { type: 'number', min: 2000, max: Number(todayStr().slice(0, 4)), step: 1, placeholder: 'Year the feedstock was harvested', value: preset ? preset.year : '' });
+  const lab = el('input', { list: 'dl_site_lab', placeholder: 'Laboratory' }), labList = el('datalist', { id: 'dl_site_lab' }, ...labs.filter(l => l.active).map(l => el('option', { value: l.name })));
+  const rep = el('input', {}), rdate = el('input', { type: 'date', max: todayStr() }), sref = el('input', { placeholder: 'Lab’s own sample ID (optional)' });
+  const review = el('input', { type: 'date' }), comment = el('textarea', { rows: 2, placeholder: 'Needed when the current record failed or was withdrawn' }), pw = el('input', { type: 'password', autocomplete: 'off' });
+  const file = el('input', { type: 'file', accept: '.pdf,image/*' }), msg = el('div', { class: 'help' });
+  const lines = d.specs.map(s => ({ s, value: el('input', { placeholder: '0.5 or <0.05', style: 'width:120px', 'aria-label': s.name + ' result' }), unit: selectFrom('', [['ppm', 'ppm'], ['mg/kg', 'mg/kg'], ['ppb', 'ppb'], ['%', '%']]), method: el('input', { value: s.method || '', style: 'width:140px', 'aria-label': s.name + ' method' }) }));
+  file.addEventListener('change', async () => {
+    const f = file.files[0]; if (!f) return;
+    msg.style.color = ''; msg.textContent = 'Reading the report…';
+    try {
+      const r = await api('POST', '/site-metals/scan', { filename: f.name, dataB64: await fileB64(f) });
+      if (!lab.value && r.lab) lab.value = r.lab;
+      if (!rep.value) rep.value = r.reportNumber || '';
+      if (!rdate.value) rdate.value = r.reportDate || '';
+      if (!sref.value) sref.value = r.sampleRef || '';
+      let n = 0;
+      r.rows.forEach(x => {
+        const l = lines.find(y => y.s.code === x.specCode); if (!l) return;
+        l.value.value = x.value; if (x.method) l.method.value = x.method; n++;
+        const o = [...l.unit.options].find(y => y.value.toLowerCase() === (x.unit || '').toLowerCase());
+        if (o) l.unit.value = o.value;
+      });
+      msg.textContent = 'Read ' + n + ' heavy-metals result' + (n === 1 ? '' : 's') + (r.warnings.length ? '. ' + r.warnings.join(' ') : '') + '. Check every value and unit against the report before signing.';
+    } catch (e) { msg.style.color = 'var(--danger)'; msg.textContent = e.message; }
+  });
+  modal('New site metals record', el('div', {},
+    el('div', { class: 'form-row' }, field(reqLabel('Site'), siteSel), field(reqLabel('Species'), spSel), field(reqLabel('Harvest year'), year)),
+    field(reqLabel('Lab report'), file), msg,
+    el('div', { class: 'form-row' }, field(reqLabel('Laboratory'), el('div', {}, lab, labList)), field(reqLabel('Report number'), rep), field(reqLabel('Report date'), rdate)),
+    el('div', { class: 'form-row' }, field('Lab sample ID', sref), field('Review date (blank = ' + d.reviewMonths + ' months after the report)', review)),
+    table(['Heavy metal', 'Limit', 'Result', 'Unit', 'Method'], lines.map(l => [l.s.name, l.s.specText, l.value, l.unit, l.method]), [false, false, false, false, false]),
+    el('div', { class: 'help' }, 'Enter results exactly as reported. A blank test is a missing result: nothing is filled in for you, and a record with a missing metal cannot be approved.'),
+    field('Comment', comment), el('div', { class: 'sign-attest' }, SITE_METALS_ATTEST), field(reqLabel('Password'), pw)),
+    async () => {
+      const f0 = file.files[0]; if (!f0) throw new Error('Attach the lab report.');
+      const f = await prepareUpload(f0);
+      siteMetalsDone(await api('POST', '/site-metals', { site: siteSel.value, species: spSel.value, harvestYear: year.value, labName: lab.value, reportNumber: rep.value, reportDate: rdate.value, sampleRef: sref.value, reviewDate: review.value,
+        comment: comment.value, password: pw.value, filename: f.name, dataB64: await fileB64(f),
+        results: lines.filter(l => l.value.value.trim()).map(l => ({ specCode: l.s.code, value: l.value.value, unit: l.unit.value, method: l.method.value })) }));
+      await after();
+    }, 'Sign', { wide: true });
 }
 
 /* ---------------- Loss reports (KW-99) ---------------- */
@@ -8713,8 +8914,15 @@ const CALCULATIONS = [
     title: 'Certificate of Analysis: heavy-metal loading (kg/ha)',
     formula: 'Loading (kg metal / ha) = Result (mg/kg) × Application rate (kg product / ha) × Application periods ÷ 1,000,000.  Result (mg/kg) = reported value × unit factor (ppm = 1, % = 10,000, ppb = 0.001).  Passes when Loading ≤ the kg/ha specification; a “<” result is compared at its detection limit.',
     description: 'The heavy-metal specifications are loading limits in kg metal per ha. Each lab concentration is converted at the product application rate and multiplied by the number of application periods, then compared with the limit; with no application rate set, the metals are listed but not judged. Both values are admin-only constants.',
-    location: 'Production → 🧫 Lab results; Certificate of Analysis PDF',
+    location: 'Production → 🧫 Lab results; Product Release → Site metals; Certificate of Analysis PDF',
     settings: ['coa_application_rate_kg_ha', 'coa_application_periods'],
+  },
+  {
+    title: 'Site metals record: review date',
+    formula: 'Latest review date = Lab report date + Review interval (months).  Due soon when Review date ≤ today + Warning days.  Overdue when Review date < today.',
+    description: 'One heavy-metals analysis of finished extract covers all product made from the same site, species and harvest year until its review date. A Quality Manager may set an earlier review date, never a later one. An overdue record stops counting for new releases only: product already released is not affected. Each metal is judged with the loading calculation above.',
+    location: 'Product Release → Site metals',
+    settings: ['site_metals_review_months', 'site_metals_warning_days'],
   },
   {
     title: 'Measured %Solids Loading, (w/w)',
@@ -8992,7 +9200,7 @@ const SETTING_GROUPS = [
     'preproc_target_solids_pct', 'preproc_target_ph'] },
   { title: 'Equipment & capacities', note: 'Tank working volumes.', keys: ['homog_tank_capacity_each_l', 'dilution_tank_capacity_each_l'] },
   { title: 'Quality limits & tolerances', note: 'Thresholds that flag a reading or a volume.', keys: ['orp_spoiled_below', 'orp_spoilage_underway_below', 'orp_watch_closely_below', 'dilution_variance_flag_pct'] },
-  { title: 'Certificate of Analysis & lab results', note: 'Heavy-metal loading and lab report rules.', keys: ['coa_application_rate_kg_ha', 'coa_application_periods', 'lab_result_require_report'] },
+  { title: 'Certificate of Analysis & lab results', note: 'Heavy-metal loading and lab report rules.', keys: ['coa_application_rate_kg_ha', 'coa_application_periods', 'lab_result_require_report', 'site_metals_review_months', 'site_metals_warning_days'] },
   { title: 'Quality Control charts & reports', note: 'Control-limit rules and the Yield & Usage report.', keys: [
     'qc_chart_sigma', 'qc_chart_min_n_provisional', 'qc_chart_min_n_established', 'qc_chart_run_length', 'qc_chart_trend_length', 'yield_report_min_runs'] },
   { title: 'Release & sign-off', note: 'Who may review and release a run.', keys: ['release_separate_signers', 'review_not_by_finalizer', 'conditional_release_enabled'] },
@@ -10900,6 +11108,10 @@ async function openLabResults(run) {
       el('button', { type: 'button', class: 'secondary', onclick: () => openAttachments(run) }, '📎 Documents')));
     body.append(el('div', { class: 'summary-line' }, sl('Run', run.processingLot), sl('Required', s.requiredReceived + ' of ' + s.requiredTotal),
       sl('Heavy metals', s.metalsReceived + ' of ' + s.metalsTotal), sl('Outside spec', s.failed.length ? s.failed.join(', ') : 'none')));
+    body.append(siteMetalsRunBox(d.siteMetals, d.metalsNotice));                   // KW-117
+    if (State.user.isQualityManager && s.metalsReceived) body.append(el('div', { style: 'margin:6px 0' }, el('button', { type: 'button', class: 'secondary', onclick: async () => {
+      try { if (State.user.isQualityManager) await siteMetalsFromRun(run.id, async () => { changed = true; await draw(); }); } catch (e) { toast(e.message, true); }
+    } }, 'Use these metals as the site record…')));
     if (s.missingRequired.length) body.append(el('div', { class: 'help', style: 'color:var(--danger);font-weight:600' },
       'Quality cannot release this run until these results are on file: ' + s.missingRequired.join(', ') + '.'));
     if (d.coa.rows.some(x => x.group === 'metals' && x.status === 'not_evaluated')) body.append(el('div', { class: 'help' },
@@ -11037,6 +11249,10 @@ async function addLabReport(run, d, done) {
     el('div', { class: 'tablewrap' }, el('table', {}, el('thead', {}, el('tr', {}, ...['Test', 'Result', 'Unit', 'Method', ''].map(h => el('th', {}, h)))), tbody)),
     el('div', { class: 'help' }, 'Enter results exactly as the lab reports them: a number, a “<” value for below detection (e.g. <20), or Negative / Positive. Microbial results are per gram (Salmonella per 25 g). '
       + 'Other tests on the same form are additional analyses and appear on the certificate without a specification.'));
+  // KW-117: the server asks for a reason when the report looks like another run's (dated before the run, or none of the run's sample IDs)
+  const why = el('textarea', { rows: 2, placeholder: 'Why does this report belong to this run?' }), whyText = el('div', {});
+  const whyBox = el('div', { class: 'sign-box', style: 'display:none;border-color:var(--danger)' }, el('h4', {}, '⚠ Does this report belong to this run?'), whyText, field(reqLabel('Reason to continue (recorded in the audit trail)'), why));
+  body.append(whyBox);
   modal('Add lab report — ' + run.processingLot, body, async () => {
     const labName = labSel.value === 'other' ? labOther.value : '';
     const results = lines.filter(l => l.testSel.value).map(l => {
@@ -11044,8 +11260,14 @@ async function addLabReport(run, d, done) {
       return { specCode: other ? null : l.testSel.value, analyte: other ? l.nameInp.value.replace(/\s*[\r\n]+\s*/g, ' ') : null, value: l.valInp.value,
         unit: other ? l.unitFree.value : (l.unitSel.style.display === 'none' ? null : l.unitSel.value), method: l.methInp.value };
     });
-    await api('POST', '/production/' + run.id + '/lab-results', { labId: labSel.value && labSel.value !== 'other' ? Number(labSel.value) : null, labName,
-      reportNumber: rep.value, reportDate: rdate.value, sampleRef: sref.value, attachmentId: attSel.value ? Number(attSel.value) : null, results });
+    try { await api('POST', '/production/' + run.id + '/lab-results', { labId: labSel.value && labSel.value !== 'other' ? Number(labSel.value) : null, labName,
+      reportNumber: rep.value, reportDate: rdate.value, sampleRef: sref.value, attachmentId: attSel.value ? Number(attSel.value) : null, results, warningReason: why.value });
+    } catch (e) {
+      whyBox.style.display = e.warnings ? '' : 'none';
+      if (!e.warnings) throw e;
+      whyText.innerHTML = ''; e.warnings.forEach(w => whyText.append(el('div', {}, w + '.')));
+      throw new Error('Not saved yet: check the warning above, then enter the reason to continue.');
+    }
     toast('Lab results saved');
     await done();
   }, 'Save results', { wide: true });
